@@ -7,8 +7,8 @@
 // Create/remove use the reservation planner's own form endpoints (POST action=new_reservation /
 // action=submit&delete_claims), NOT the native ajaxaction=toggle_reserve_village used by
 // VillageContext/the native map ctx button — that one requires Premium.
-// Storage lives in utils/core_indexeddb.js (reservationSet/Remove/GetAll/ReplaceAll,
-// hydrateReservationsCache). Reuses extractBuildTimestampFromHTML() (utils/core_utils.js) to
+// Storage lives in utils/core/core_indexeddb.js (reservationSet/Remove/GetAll/ReplaceAll,
+// hydrateReservationsCache). Reuses extractBuildTimestampFromHTML() (utils/core/core_utils.js) to
 // parse the reservation planner's expiry text, since it's rendered by the same Format.date()
 // templates as build/train queue timers.
 
@@ -129,10 +129,6 @@ async function syncAllyReservations(force = false) {
  */
 function getReservationForVillage(villageId) {
     return reservationsGetAll()[String(villageId)] || null;
-}
-
-function isReservationCacheHydrating() {
-    return window.PremiumFeaturesHydration?.reservations?.status === 'PENDING';
 }
 
 /**
@@ -322,30 +318,6 @@ function updateReservationCtxButtons(village, x, y) {
     $(mpUnlock).off('click.allyReservations');
     mpUnlock.classList.remove('reservation-ctx-disabled');
 
-    const reservationHydration = window.PremiumFeaturesHydration?.reservations;
-    if (isReservationCacheHydrating()) {
-        // An empty in-memory cache during hydration is not proof that a village is unreserved.
-        // Hide both mutations until its own cache is ready; re-render only if this same village
-        // is still the active context when the promise settles.
-        mpLock.dataset.twpfReservationVillageId = String(village.id);
-        mpLock.style.display = 'none';
-        mpUnlock.style.display = 'none';
-        reservationHydration.pendingMapContext = { village, x, y, element: mpLock };
-        if (!reservationHydration.mapContextRefreshRegistered) {
-            reservationHydration.mapContextRefreshRegistered = true;
-            reservationHydration.promise.then(function () {
-                const pending = reservationHydration.pendingMapContext;
-                reservationHydration.pendingMapContext = null;
-                if (pending?.element?.isConnected &&
-                    pending.element.dataset.twpfReservationVillageId === String(pending.village.id)) {
-                    updateReservationCtxButtons(pending.village, pending.x, pending.y);
-                }
-            });
-        }
-        return;
-    }
-    mpLock.dataset.twpfReservationVillageId = String(village.id);
-
     if (String(village.owner) === String(game_data.player.id)) {
         mpLock.style.display = 'none';
         mpLock.style.opacity = '0';
@@ -438,35 +410,29 @@ function updateReservationCtxButtons(village, x, y) {
 function renderExternalReservationCtxAction(context, element) {
     if (!game_data.player.ally || !context.villageId || context.x === null || context.y === null) return false;
 
-    if (isReservationCacheHydrating()) {
-        const hydration = window.PremiumFeaturesHydration.reservations;
-        if (!hydration.contextRefreshRegistered) {
-            hydration.contextRefreshRegistered = true;
-            hydration.promise.then(function () {
-                if (typeof refreshCtxCustom === 'function') refreshCtxCustom();
-            });
-        }
-        return false;
-    }
-
     const village = { id: context.villageId, owner: context.ownerId };
     const reservation = getReservationForVillage(context.villageId);
     element.classList.remove('reservation-ctx-disabled', 'mp_lock', 'mp_unlock');
+    if (!element.dataset.tooltipBound) {
+        element.dataset.tooltipBound = '1';
+        element.addEventListener('mouseenter', function () { toggleTooltip(element, true); });
+        element.addEventListener('mouseleave', function () { toggleTooltip(element, false); });
+    }
 
     if (String(context.ownerId) === String(game_data.player.id)) return false;
 
     if (!reservation) {
-        element.title = t('map.reservation.reserveButton');
+        element.setAttribute('data-title', t('map.reservation.reserveButton'));
         element.classList.add('mp_lock');
         return true;
     }
 
     const isMine = String(reservation.reservingPlayerId) === String(game_data.player.id);
     element.classList.add('mp_unlock');
-    element.title = isMine ? t('map.reservation.unlockMine') : t('map.reservation.reservedBy', {
+    element.setAttribute('data-title', isMine ? t('map.reservation.unlockMine') : t('map.reservation.reservedBy', {
         name: reservation.reservingPlayerName || '?',
         date: reservation.expiresAtText || '?'
-    });
+    }));
     if (!isMine) element.classList.add('reservation-ctx-disabled');
     return true;
 }
@@ -483,7 +449,6 @@ function setReservationCtxLoading(element, isLoading) {
 
 function handleExternalReservationCtxAction(context, element) {
     if (!game_data.player.ally || context.x === null || context.y === null) return;
-    if (isReservationCacheHydrating()) return;
 
     const village = { id: context.villageId, owner: context.ownerId };
     const reservation = getReservationForVillage(context.villageId);
@@ -528,11 +493,11 @@ function handleExternalReservationCtxAction(context, element) {
     }
 }
 
-if (isMapContextButtonEnabled('reservation') && typeof registerCtxCustomAction === 'function') {
+if (!isPremiumRestrictionActive() && typeof registerCtxCustomAction === 'function') {
     registerCtxCustomAction({
         id: 'reservations',
         slot: 1,
-        title: t('map.reservation.reserveButton'),
+        dataTitle: t('map.reservation.reserveButton'),
         className: 'reservation-ctx-button',
         spriteClass: 'mp_lock',
         render: renderExternalReservationCtxAction,
@@ -566,7 +531,7 @@ function startReservationContextWatcher() {
     };
 }
 
-if (typeof TWMap !== 'undefined' && isMapContextButtonEnabled('reservation')) {
+if (typeof TWMap !== 'undefined' && !isPremiumRestrictionActive() && isMapContextButtonEnabled('reservation')) {
     syncAllyReservations();
     startReservationContextWatcher();
 }

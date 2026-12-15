@@ -375,7 +375,7 @@ function injectNavigationBar() {
                                     <ul id="script_quickbar_ul" class="menu quickbar"></ul>
                                 </td>
                                 <td class="right" style="padding: 0 5px;">
-                                    <img id="nav_edit_icon" src="graphic/plus.png" class="navbar-edit-icon" title="${t('nav.editButtonTitle')}" style="cursor:pointer">
+                                    <img id="nav_edit_icon" src="graphic/plus.png" class="navbar-edit-icon" data-title="${t('nav.editButtonTitle')}" style="cursor:pointer">
                                 </td>
                             </tr>
                             <tr class="bottomborder"><td class="left"></td><td class="main"></td><td class="right"></td></tr>
@@ -421,5 +421,8 @@ function injectNavigationBar() {
         ul.appendChild(li);
     });
 
-    document.getElementById('nav_edit_icon').onclick = openNavEditorPopup;
+    const navEditIcon = document.getElementById('nav_edit_icon');
+    navEditIcon.addEventListener('mouseenter', function () { toggleTooltip(navEditIcon, true); });
+    navEditIcon.addEventListener('mouseleave', function () { toggleTooltip(navEditIcon, false); });
+    navEditIcon.onclick = openNavEditorPopup;
 }

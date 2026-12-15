@@ -3,7 +3,7 @@
  * markup (same native classes: loot_assistant_templates, plunder_list, farm_icon, unit-item, ...)
  * using cached data plus a place-page troop refresh: attack reports (world_reports /
  * TWPFMapReports), the same 3 "show on map" troop templates used by the map's quick-attack
- * buttons (troopTemplates.js / features/map/map.js), per-village troop counts (troopsTable.js) and
+ * buttons (troopTemplates.js / features/map/mapContextButtons.js), per-village troop counts (troopsTable.js) and
  * the cached village.txt index (core_utils.js). No custom CSS — relies entirely on the game's
  * own stylesheet classes.
  */
@@ -293,8 +293,14 @@ async function runFarmAssistantReportDeletion(pageCount, totalPages, formData) {
 }
 
 function registerFarmAssistantSidebarIcon() {
-    if (getSetting('show__local_farm_assistant') !== true) return;
+    if (typeof isPremiumRestrictionActive === 'function' && isPremiumRestrictionActive()) return;
     if (!window.SidebarIcons) return;
+
+    const shortcuts = settings_cookies?.general?.show__widget_popup_shortcuts || {};
+    if (shortcuts.farmAssistant === false) {
+        SidebarIcons.remove('farm-assistant');
+        return;
+    }
 
     SidebarIcons.register('farm-assistant', {
         order: 10,
@@ -306,7 +312,7 @@ function registerFarmAssistantSidebarIcon() {
     });
 }
 
-registerFarmAssistantSidebarIcon();
+if (!isTWStatsPage()) registerFarmAssistantSidebarIcon();
 
 function getFarmAssistantFiltersKey() {
     const world = game_data?.world || window.location.hostname || 'unknown_world';
@@ -471,7 +477,7 @@ function setFarmAssistantLoading(indicatorId, isLoading) {
 }
 
 /**
- * Entry point, called by the screen=am_farm_twp dispatch branch in utils/core_utils.js.
+ * Entry point, called by the screen=am_farm_twp dispatch branch in utils/core/core_utils.js.
  */
 function injectFarmAssistantPage() {
     const container = document.getElementById('content_value');
@@ -947,7 +953,7 @@ async function loadFarmAssistantTargets() {
     _farmAssistantPage = 0;
 
     const syncResult = window.TWPFMapReports
-        ? await window.TWPFMapReports.sync()
+        ? await window.TWPFMapReports.sync({ force: true })
         : { changed: false };
     const ongoingAttacks = typeof getQuickFarmAttacksBySourceVillage === 'function'
         ? await getQuickFarmAttacksBySourceVillage(game_data.village.id)
@@ -1385,3 +1391,4 @@ async function handleFarmAssistantSend(button) {
         }, FARM_ASSISTANT_SEND_COOLDOWN_MS);
     }
 }
+

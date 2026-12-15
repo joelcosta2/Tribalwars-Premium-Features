@@ -54,7 +54,7 @@ function injectMapGroupQuickAddLink(matchType) {
     const value = getQuickAddSubject(matchType);
     if (!value) return;
 
-    const anchorRow = document.querySelector('#content_value a[target="_blank"][href*="twstats.com"]')?.closest('tr');
+    const anchorRow = document.querySelector(`#content_value a[target="_blank"][href*="${TWSTATS_DOMAIN}"]`)?.closest('tr');
     if (!anchorRow) return;
 
     document.getElementById(QUICK_ADD_ROW_ID)?.remove();
@@ -228,6 +228,7 @@ function renderQuickAddNewGroupForm(container, matchType, value) {
     renderGroupForm(container, {
         defaultMatchType: matchType,
         defaultValues: [value],
+        allowCustomMatchType: false,
         onSaved: (groups) => {
             const created = groups[groups.length - 1];
             UI.SuccessMessage(t('map.quickAddSuccess', { group: escapeHtml(created.name) }));
@@ -450,8 +451,7 @@ function startMapGroupContextWatcher() {
             ctxButton.style.display = 'none';
             ctxButton.style.opacity = '0';
         }
-        if (_mapGroupQuickAddPopup) _mapGroupQuickAddPopup.style.display = 'none';
     };
 }
 
-if (typeof TWMap !== 'undefined' && getSetting('show__map_group_quicklinks') !== false && isMapContextButtonEnabled('mapGroup')) startMapGroupContextWatcher();
+if (typeof TWMap !== 'undefined' && !isPremiumRestrictionActive()) startMapGroupContextWatcher();

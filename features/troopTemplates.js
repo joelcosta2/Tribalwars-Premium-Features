@@ -185,7 +185,9 @@ function renderCustomTroopTemplateList() {
 		var mapCheckbox = document.createElement('input');
 		mapCheckbox.type = 'checkbox';
 		mapCheckbox.checked = template.showOnMap === true;
-		mapCheckbox.title = t('troopTemplates.showOnMap');
+		mapCheckbox.setAttribute('data-title', t('troopTemplates.showOnMap'));
+		mapCheckbox.addEventListener('mouseenter', function () { toggleTooltip(mapCheckbox, true); });
+		mapCheckbox.addEventListener('mouseleave', function () { toggleTooltip(mapCheckbox, false); });
 		mapCheckbox.setAttribute('aria-label', t('troopTemplates.showOnMap'));
 		mapCheckbox.disabled = !mapCheckbox.checked && selectedCount >= 2;
 		mapCheckbox.style.marginRight = '4px';

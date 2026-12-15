@@ -97,19 +97,19 @@ function prepareVillageList() {
         villagesInfo = [];
     }
 
+    const serverVillagesCount = (typeof game_data !== 'undefined' && game_data.player && !isNaN(Number(game_data.player.villages))) ? Number(game_data.player.villages) : 0;
     const isOverviewVillages = typeof game_data !== 'undefined' && game_data.screen === 'overview_villages';
     if (isOverviewVillages) {
         const currentPageVillages = parseVillageList(document);
-        if (currentPageVillages.length) {
+        if (currentPageVillages.length && currentPageVillages.length === serverVillagesCount) {
             villagesInfo = currentPageVillages;
             localStorage.setItem('villages_info', JSON.stringify(villagesInfo));
         }
     }
 
-    const serverVillagesCount = (typeof game_data !== 'undefined' && game_data.player && !isNaN(Number(game_data.player.villages))) ? Number(game_data.player.villages) : 0;
     if (!villagesInfo.length || serverVillagesCount !== villagesInfo.length) {
         $.ajax({
-            url: game_data.link_base_pure + 'overview_villages',
+            url: game_data.link_base_pure + 'overview_villages&mode=prod&group=0&page=-1',
             type: 'GET',
             async: false,
             success: function (data) {

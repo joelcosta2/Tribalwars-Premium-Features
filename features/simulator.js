@@ -1,7 +1,7 @@
 /**
  * 
  * Two-part feature:
- *   1. On screen=report (attack reports): injects a "Ver no Simulador" button.
+ *   1. On screen=report (attack reports): injects links to the simulator.
  *      Clicking it saves attacker/defender troop counts, wall level, luck and morale
  *      to localStorage and redirects to the simulator with ?from_report=1.
  *
@@ -11,7 +11,9 @@
 
 var SIMULATOR_STORAGE_KEY = 'tw_report_to_simulator';
 var SIMULATOR_FROM_REPORT_PARAM = 'from_report';
-var SIMULATOR_BUTTON_LABEL = t('simulator.viewInSimulator');
+var SIMULATOR_LINK_LABEL = t('simulator.viewInSimulator');
+var SIMULATOR_HOME_LINK_LABEL = t('simulator.viewInSimulatorHome');
+var SIMULATOR_SURVIVORS_LINK_LABEL = t('simulator.viewSurvivors');
 
 /**
  * Parses unit quantities from a report unit table.
@@ -53,6 +55,17 @@ function mergeUnitCounts(target, source) {
         target[unit] = (target[unit] || 0) + source[unit];
     });
     return target;
+}
+
+/**
+ * Subtracts losses from reported unit quantities, keeping each result at zero or above.
+ */
+function calculateSurvivingUnits(units, losses) {
+    var survivors = {};
+    Object.keys(units).forEach(function (unit) {
+        survivors[unit] = Math.max(0, units[unit] - (losses[unit] || 0));
+    });
+    return survivors;
 }
 
 /**
@@ -108,163 +121,166 @@ function buildUnitNameMap(unitsTableId) {
     var headerRow = table.querySelector('tbody tr.center');
     if (!headerRow) return map;
     headerRow.querySelectorAll('a.unit_link[data-unit]').forEach(function (link) {
-        var img = link.querySelector('img[data-title]');
-        if (img && img.dataset.title) {
-            map[img.dataset.title.toLowerCase()] = link.dataset.unit;
+        var img = link.querySelector('img');
+        // Older report markup uses title, newer uses data-title
+        var name = img && (img.dataset.title || img.getAttribute('title'));
+        if (name) {
+            map[name.toLowerCase()] = link.dataset.unit;
         }
     });
     return map;
 }
 
+// Report text follows the game's language, not the script's, so these match several locales.
+var REPORT_FLAG_LABEL_PATTERN = /bandeira|flag/i;
+var REPORT_SIEGE_PATTERN = /cerco|siege/i;
+var REPORT_PERCENT_PATTERN = /([+-]?\d+(?:[.,]\d+)?)\s*%/;
+
 /**
- * Parses buff lines from the "Buffs:" row of a report table section.
- * Each returned object has: { label, value, attackBonus, defenseBonus, unitKey }
- * unitKey is resolved dynamically from the localized unit names in the same table section.
- * @param {string} tableSelector - '#attack_info_att' or '#attack_info_def'
- * @returns {Array}
+ * Converts one report bonus line (e.g. "Lanceiro: +5% poder de defesa") into a simulator benefit,
+ * or null when the line has no recognised effect.
+ * @param {string} line
+ * @param {'attacker'|'defender'} side
+ * @param {Object} unitNameMap - localized unit name → unit key
+ * @param {string[]} sortedNames - unitNameMap keys, longest first
+ * @returns {{type:string, inputs:Array, label:string, unit:string|null}|null}
  */
-function parseReportBuffs(tableSelector) {
-    var table = document.querySelector(tableSelector);
-    if (!table) return [];
+function reportLineToBenefit(line, side, unitNameMap, sortedNames) {
+    var percentMatch = line.match(REPORT_PERCENT_PATTERN);
+    if (!percentMatch) return null;
+    var value = Math.round(parseFloat(percentMatch[1].replace(',', '.')));
+    var lower = line.toLowerCase();
 
-    // Build localized-name → internal-key map from the units table in this section
-    var unitsTableId = tableSelector.replace('#', '') + '_units';
-    var unitNameMap = buildUnitNameMap(unitsTableId);
-    // Sort names longest-first to avoid "arqueiro" matching before "arqueiro a cavalo"
-    var sortedNames = Object.keys(unitNameMap).sort(function (a, b) { return b.length - a.length; });
-
-    var buffs = [];
-    var rows = table.querySelectorAll('tr');
-    rows.forEach(function (row) {
-        var cells = row.querySelectorAll('td');
-        if (cells.length >= 2 && /^buffs/i.test(cells[0].textContent.trim())) {
-            var html = cells[1].innerHTML;
-            var lines = html.split(/<br\s*\/?>/i).map(function (l) {
-                return l.replace(/<[^>]+>/g, '').trim();
-            }).filter(function (l) { return l.length > 0; });
-
-            lines.forEach(function (line) {
-                var lower = line.toLowerCase();
-                var valueMatch = line.match(/\+(\d+(?:\.\d+)?)%/);
-                var value = valueMatch ? parseFloat(valueMatch[1]) : 0;
-
-                // Resolve unit key from localized name
-                var unitKey = null;
-                for (var i = 0; i < sortedNames.length; i++) {
-                    if (lower.indexOf(sortedNames[i]) !== -1) {
-                        unitKey = unitNameMap[sortedNames[i]];
-                        break;
-                    }
-                }
-
-                buffs.push({
-                    label:   line,
-                    value:   value,
-                    unitKey: unitKey
-                });
-            });
+    // Longest-first so "arqueiro" can't shadow "arqueiro a cavalo"
+    var unit = null;
+    for (var i = 0; i < sortedNames.length; i++) {
+        if (lower.indexOf(sortedNames[i]) !== -1) {
+            unit = unitNameMap[sortedNames[i]];
+            break;
         }
-    });
-    return buffs;
-}
-
-/**
- * Applies parsed report buffs as simulator benefits.
- * Uses TW's own `create_benefit` AJAX endpoint (same as BenefitCreator.finishBenefit) so
- * the returned objects have the correct server-side fields for the simulation calculation.
- * Falls back to display-only (Simulator.addBenefit with instance only) if AJAX fails.
- *
- * @param {string} side   - 'att' or 'def'
- * @param {Array}  buffs  - array of { label, value, attackBonus, defenseBonus }
- */
-function applySimulatorBenefits(side, buffs) {
-    var sideKey = side === 'att' ? 'attacker' : 'defender';
-
-    // TW globals live on the PAGE window (unsafeWindow), not the userscript sandbox
-    var _win       = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-    var _Simulator = _win.Simulator;
-    var _Format    = _win.Format;
-    var _gameData  = _win.game_data || (typeof game_data !== 'undefined' ? game_data : null);
-
-    if (!_Simulator || typeof _Simulator.addBenefit !== 'function') return;
-
-    var csrf      = _gameData && _gameData.csrf    ? _gameData.csrf       : '';
-    var villageId = _gameData && _gameData.village ? _gameData.village.id : '';
-    var url = location.protocol + '//' + location.host
-            + '/game.php?village=' + villageId + '&screen=place&ajax=create_benefit';
-
-    // The side determines the stat: attacker buffs → 'attack', defender buffs → 'defense'
-    var stat = (sideKey === 'attacker') ? 'attack' : 'defense';
-
-    // Build a flat queue of all requests to make.
-    // Sending them all at once causes 405 (TW rejects concurrent create_benefit calls).
-    var queue = [];
-
-    buffs.forEach(function (b) {
-        var unitKey = b.unitKey || null;
-        var iconPath = 'graphic/unit/unit_' + (unitKey || 'knight') + '.webp';
-        var iconSrc  = (_Format && typeof _Format.image_src === 'function')
-            ? _Format.image_src(iconPath) : iconPath;
-
-        queue.push({
-            label:   b.label,
-            iconSrc: iconSrc,
-            unitKey: unitKey,
-            stat:    stat,
-            value:   Math.round(b.value)
-        });
-    });
-
-    // Execute queue sequentially: wait for each request to finish before sending the next.
-    // This prevents the 405 errors caused by concurrent create_benefit calls.
-    function processNext(idx) {
-        if (idx >= queue.length) return;
-        var item = queue[idx];
-        var next = function () { processNext(idx + 1); };
-
-        // Confirmed working body format (from network capture):
-        //   inputs[0] = percentage value  (integer)
-        //   inputs[1] = unit key          (e.g. "axe")
-        //   inputs[2] = stat              ("attack" or "defense")
-        //   h         = CSRF token
-        var body = 'side='          + encodeURIComponent(sideKey)
-                 + '&type=b_unitstat'
-                 + '&inputs%5B%5D=' + encodeURIComponent(item.value)
-                 + '&inputs%5B%5D=' + encodeURIComponent(item.unitKey || '')
-                 + '&inputs%5B%5D=' + encodeURIComponent(item.stat)
-                 + '&h='           + encodeURIComponent(csrf);
-
-        fetch(url, {
-            method:      'POST',
-            credentials: 'include',
-            headers: {
-                'Content-Type':     'application/x-www-form-urlencoded; charset=UTF-8',
-                'tribalwars-ajax':  '1',
-                'X-Requested-With': 'XMLHttpRequest'
-            },
-            body: body
-        })
-        .then(function (resp) { return resp.json(); })
-        .then(function (json) {
-            var benefit = json && json.response && json.response.benefit;
-            if (benefit) {
-                _Simulator.addBenefit(benefit, sideKey);
-            } else {
-                _Simulator.addBenefit({ instance: { description: item.label, icon_src: item.iconSrc } }, sideKey);
-            }
-            next();
-        })
-        .catch(function () {
-            _Simulator.addBenefit({ instance: { description: item.label, icon_src: item.iconSrc } }, sideKey);
-            next();
-        });
     }
 
-    processNext(0);
+    if (unit) {
+        return {
+            type: 'b_unitstat',
+            inputs: [value, unit, side === 'attacker' ? 'attack' : 'defense_all'],
+            label: line,
+            unit: unit
+        };
+    }
+    // Unconfirmed mapping: could also be b_resistdemolition
+    if (side === 'defender' && REPORT_SIEGE_PATTERN.test(line)) {
+        return { type: 'b_walleffectiveness', inputs: [value], label: line, unit: null };
+    }
+    return null;
 }
 
 /**
- * Injects a "Ver no Simulador" button into an attack report page.
+ * Parses the flag and event-bonus rows of a report's attacker/defender section.
+ * @param {string} tableSelector - '#attack_info_att' or '#attack_info_def'
+ * @returns {{flagPercent:number, benefits:Array}}
+ */
+function parseReportBonuses(tableSelector) {
+    var result = { flagPercent: 0, benefits: [] };
+    var table = document.querySelector(tableSelector);
+    if (!table) return result;
+
+    var side = tableSelector === '#attack_info_att' ? 'attacker' : 'defender';
+    var unitNameMap = buildUnitNameMap(tableSelector.replace('#', '') + '_units');
+    var sortedNames = Object.keys(unitNameMap).sort(function (a, b) { return b.length - a.length; });
+
+    table.querySelectorAll('tr').forEach(function (row) {
+        // Skip rows of the nested units table
+        if (row.closest('table') !== table) return;
+        var cells = row.children;
+        if (cells.length !== 2 || cells[0].tagName !== 'TD') return;
+        if (!REPORT_PERCENT_PATTERN.test(cells[1].textContent)) return;
+
+        if (REPORT_FLAG_LABEL_PATTERN.test(cells[0].textContent)) {
+            result.flagPercent = Math.round(parseFloat(cells[1].textContent.match(REPORT_PERCENT_PATTERN)[1].replace(',', '.')));
+            return;
+        }
+
+        cells[1].innerHTML.split(/<br\s*\/?>/i).forEach(function (rawLine) {
+            var line = rawLine.replace(/<[^>]+>/g, '').trim();
+            if (!line) return;
+            var benefit = reportLineToBenefit(line, side, unitNameMap, sortedNames);
+            if (benefit) {
+                result.benefits.push(benefit);
+            } else {
+                console.warn('[Premium Features] Unrecognised report bonus line:', line);
+            }
+        });
+    });
+    return result;
+}
+
+/**
+ * True when the simulator's own benefit definitions (BenefitCreator.possibilities) accept this benefit.
+ */
+function isSupportedSimulatorBenefit(possibilities, benefit) {
+    return possibilities.some(function (possibility) {
+        if (possibility.type !== benefit.type || possibility.inputs.length !== benefit.inputs.length) return false;
+        return possibility.inputs.every(function (input, index) {
+            var value = benefit.inputs[index];
+            if (input.type === 'int') return value >= input.min && value <= input.max;
+            if (input.type === 'enum') {
+                return input.options.some(function (option) { return String(option.value) === String(value); });
+            }
+            return String(input.value) === String(value);
+        });
+    });
+}
+
+/**
+ * Adds parsed report benefits to the simulator form. No server call is needed: the simulator
+ * submits only { type, inputs } per benefit, so the `instance` is just for display.
+ * @param {'attacker'|'defender'} sideKey
+ * @param {Array} benefits - { type, inputs, label, unit }
+ */
+function applySimulatorBenefits(sideKey, benefits) {
+    var _win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    var _Simulator = _win.Simulator;
+    if (!_Simulator || typeof _Simulator.addBenefit !== 'function') return;
+
+    var possibilities = (_Simulator.BenefitCreator && _Simulator.BenefitCreator.possibilities[sideKey]) || [];
+
+    benefits.forEach(function (benefit) {
+        if (!isSupportedSimulatorBenefit(possibilities, benefit)) {
+            console.warn('[Premium Features] Benefit not supported by this simulator:', benefit);
+            return;
+        }
+
+        var iconPath = benefit.unit ? 'unit/unit_' + benefit.unit + '.webp' : 'buildings/wall.webp';
+        var iconSrc = (_win.Format && typeof _win.Format.image_src === 'function')
+            ? _win.Format.image_src(iconPath)
+            : (_win.image_base || '') + iconPath;
+
+        _Simulator.addBenefit({
+            type: benefit.type,
+            inputs: benefit.inputs,
+            instance: { description: benefit.label, icon_src: iconSrc }
+        }, sideKey);
+    });
+}
+
+/**
+ * Selects the att_flag/def_flag option whose label is "+N%".
+ * @param {HTMLFormElement} form
+ * @param {'att'|'def'} prefix
+ * @param {number} percent
+ */
+function applySimulatorFlag(form, prefix, percent) {
+    var select = form.querySelector('select[name="' + prefix + '_flag"]');
+    if (!select || !percent) return;
+    Array.prototype.forEach.call(select.options, function (option) {
+        var match = option.textContent.match(/\+(\d+)\s*%/);
+        if (match && parseInt(match[1], 10) === percent) select.value = option.value;
+    });
+}
+
+/**
+ * Injects simulator links into an attack report page.
  * Saves parsed report data to localStorage, then navigates to the simulator.
  */
 function injectReportToSimulatorButton() {
@@ -273,10 +289,12 @@ function injectReportToSimulatorButton() {
 
     // --- Parse troop quantities (row index 1 = "Quantidade") ---
     var attUnits = parseReportUnits('#attack_info_att_units', 1);
-    var defUnits = parseReportUnits('#attack_info_def_units', 1);
+    var defUnitsHome = parseReportUnits('#attack_info_def_units', 1);
+    var attSurvivors = calculateSurvivingUnits(attUnits, parseReportUnits('#attack_info_att_units', 2));
+    var defSurvivors = calculateSurvivingUnits(defUnitsHome, parseReportUnits('#attack_info_def_units', 2));
 
-    // --- Add defender troops that were away from the village (not part of the battle) ---
-    mergeUnitCounts(defUnits, parseAwayUnits());
+    // Away troops were not in the battle but count as defenders for the "all troops" button
+    var defUnitsAll = mergeUnitCounts(Object.assign({}, defUnitsHome), parseAwayUnits());
 
     // --- Parse luck from #attack_luck ---
     var luck = '0';
@@ -302,9 +320,9 @@ function injectReportToSimulatorButton() {
     var attReligious = parseReportReligion('#attack_info_att');
     var defReligious = parseReportReligion('#attack_info_def');
 
-    // --- Parse buff lines for each side ---
-    var attBuffs = parseReportBuffs('#attack_info_att');
-    var defBuffs = parseReportBuffs('#attack_info_def');
+    // --- Parse flag and event-bonus lines for each side ---
+    var attBonuses = parseReportBonuses('#attack_info_att');
+    var defBonuses = parseReportBonuses('#attack_info_def');
 
     // --- Parse defender wall level from the spy report ---
     var wallLevel = parseSpyWallLevel();
@@ -315,36 +333,49 @@ function injectReportToSimulatorButton() {
 
     var reportData = {
         attUnits: attUnits,
-        defUnits: defUnits,
+        defUnits: defUnitsAll,
         luck: luck,
         morale: morale,
         attReligious: attReligious,
         defReligious: defReligious,
-        attBuffs: attBuffs,
-        defBuffs: defBuffs,
+        attBenefits: attBonuses.benefits,
+        defBenefits: defBonuses.benefits,
+        attFlagPercent: attBonuses.flagPercent,
+        defFlagPercent: defBonuses.flagPercent,
         wallLevel: wallLevel
     };
 
-    // --- Create the button ---
-    var btn = document.createElement('a');
-    btn.href = '#';
-    btn.className = 'btn btn-default';
-    btn.textContent = SIMULATOR_BUTTON_LABEL;
-    btn.style.cssText = 'margin: 6px 0; display: inline-block;';
+    // --- Create the simulator links (same line) ---
+    function createSimulatorLink(label, attackerUnits, defenderUnits) {
+        var link = document.createElement('a');
+        link.href = '#';
+        link.textContent = '\u00bb ' + label;
+        link.style.cssText = 'margin: 4px 8px 4px 0; display: block;';
 
-    btn.addEventListener('click', function (e) {
-        e.preventDefault();
-        localStorage.setItem(SIMULATOR_STORAGE_KEY, JSON.stringify(reportData));
-        window.location.href = simUrl;
-    });
+        link.addEventListener('click', function (e) {
+            e.preventDefault();
+            localStorage.setItem(SIMULATOR_STORAGE_KEY, JSON.stringify(Object.assign({}, reportData, {
+                attUnits: attackerUnits,
+                defUnits: defenderUnits
+            })));
+            window.location.href = simUrl;
+        });
+        return link;
+    }
 
-    // --- Inject the button ---
-    // Try to place it right before .no-preview (which holds the "Publicar" link)
+    var links = [
+        createSimulatorLink(SIMULATOR_LINK_LABEL, attUnits, defUnitsAll),
+        createSimulatorLink(SIMULATOR_HOME_LINK_LABEL, attUnits, defUnitsHome),
+        createSimulatorLink(SIMULATOR_SURVIVORS_LINK_LABEL, attSurvivors, defSurvivors)
+    ];
+
+    // --- Inject the buttons ---
+    // Try to place them right before .no-preview (which holds the "Publicar" link)
     var noPreview = document.querySelector('.no-preview');
     if (noPreview && noPreview.parentNode) {
         var wrapper = document.createElement('p');
         wrapper.style.cssText = 'margin: 4px 0; padding: 0 4px;';
-        wrapper.appendChild(btn);
+        links.forEach(function (link) { wrapper.appendChild(link); });
         noPreview.parentNode.insertBefore(wrapper, noPreview);
         return;
     }
@@ -354,7 +385,7 @@ function injectReportToSimulatorButton() {
     if (attackInfo && attackInfo.parentNode) {
         var wrapper2 = document.createElement('p');
         wrapper2.style.cssText = 'margin: 4px 0; padding: 0 4px;';
-        wrapper2.appendChild(btn);
+        links.forEach(function (link) { wrapper2.appendChild(link); });
         attackInfo.insertAdjacentElement('afterend', wrapper2);
     }
 }
@@ -385,7 +416,7 @@ function injectSimulatorPrefill() {
         if (data.attUnits) {
             Object.keys(data.attUnits).forEach(function (unit) {
                 var count = data.attUnits[unit];
-                if (count > 0) {
+                if (count >= 0) {
                     var input = form.querySelector('input[name="att_' + unit + '"]');
                     if (input) input.value = count;
                 }
@@ -396,7 +427,7 @@ function injectSimulatorPrefill() {
         if (data.defUnits) {
             Object.keys(data.defUnits).forEach(function (unit) {
                 var count = data.defUnits[unit];
-                if (count > 0) {
+                if (count >= 0) {
                     var input = form.querySelector('input[name="def_' + unit + '"]');
                     if (input) input.value = count;
                 }
@@ -431,12 +462,14 @@ function injectSimulatorPrefill() {
             if (beliefDef) beliefDef.checked = true;
         }
 
-        // Fill benefits (buffs)
-        if (data.attBuffs && data.attBuffs.length > 0) {
-            applySimulatorBenefits('att', data.attBuffs);
+        // Fill flags and event benefits
+        applySimulatorFlag(form, 'att', data.attFlagPercent);
+        applySimulatorFlag(form, 'def', data.defFlagPercent);
+        if (data.attBenefits && data.attBenefits.length > 0) {
+            applySimulatorBenefits('attacker', data.attBenefits);
         }
-        if (data.defBuffs && data.defBuffs.length > 0) {
-            applySimulatorBenefits('def', data.defBuffs);
+        if (data.defBenefits && data.defBenefits.length > 0) {
+            applySimulatorBenefits('defender', data.defBenefits);
         }
 
         // Clean up storage after use

@@ -6,7 +6,7 @@ function renderActiveQueueIcons(cell, villageId, doc) {
 
     queueBuildIdsActive.forEach(function (id, index) {
         const buildingId = id.replace(/[0-9]/g, '');
-        const buildingName = doc.querySelector('.visual-label-' + buildingId)?.getAttribute('data-title') || buildingId;
+        const buildingName = getBuildingDisplayName(buildingId, doc);
 
         function getBodyHtml() {
             const now = Date.now();
@@ -32,8 +32,8 @@ function renderActiveQueueIcons(cell, villageId, doc) {
         span.style.backgroundPosition = '0px 0px';
         span.style.backgroundSize = 'contain';
         span.style.backgroundRepeat = 'no-repeat';
-        span.style.width = '20px';
-        span.style.height = '20px';
+        span.style.width = '18px';
+        span.style.height = '18px';
         span.style.marginRight = '3px';
         span.style.position = 'relative';
         span.style.display = 'inline-block';
@@ -55,65 +55,6 @@ function renderActiveQueueIcons(cell, villageId, doc) {
 }
 
 /**
- * Returns the current first waiting-item status for the overview tooltip.  This deliberately
- * reads BuildState and the scheduler on every refresh of the live tooltip: a due time captured
- * when the row was rendered can become obsolete after lease contention, an edit defer, or a
- * soft-pause rearm.
- */
-function getBuildQueueOverviewWaitingStatus(villageId) {
-    const vId = String(villageId);
-    const record = window.PremiumFeaturesBuildState?.get?.(vId) || {};
-    const execution = record.execution || {};
-    const controller = typeof ensureBuildQueueController === 'function' ? ensureBuildQueueController() : null;
-    const taskKey = controller?.taskKey ? controller.taskKey(vId) : 'build-queue:reconcile:' + vId;
-    const task = window.PremiumFeaturesBackgroundScheduler?.describe?.(taskKey) || null;
-    const persistedDueAt = parseInt(localStorage.getItem('endTime_' + getBuildQueueTimeoutId(vId)), 10) || 0;
-    const dueAt = Number(task?.dueAt) || Number(execution.nextDueAt) || persistedDueAt;
-    const remaining = dueAt - Date.now();
-    const time = remaining > 0 ? formatQueueRemaining(remaining) : null;
-    if (task?.hardStopped || window.PremiumFeaturesBackgroundScheduler?.stats?.().hardStopped) {
-        return { kind: 'HARD_STOP', dueAt, time: null };
-    }
-    if (task?.state === 'WAITING_LEASE') return { kind: 'WAITING_LEASE', dueAt, time };
-    if (task?.state === 'RUNNING' || execution.state === window.BUILD_QUEUE_STATE?.RECONCILING ||
-        execution.state === window.BUILD_QUEUE_STATE?.EXECUTING) return { kind: 'RECONCILING', dueAt, time };
-    if (task?.state === 'DEFERRED') return { kind: 'INTERACTION_DEFERRED', dueAt, time };
-    if (execution.state === window.BUILD_QUEUE_STATE?.UNCERTAIN) return { kind: 'UNCERTAIN', dueAt, time };
-    if (execution.state === window.BUILD_QUEUE_STATE?.SOFT_PAUSED) return { kind: 'SOFT_PAUSED', dueAt, time };
-    if (execution.state === window.BUILD_QUEUE_STATE?.WAITING_SLOT) return { kind: 'WAITING_SLOT', dueAt, time };
-    if (execution.state === window.BUILD_QUEUE_STATE?.WAITING_POPULATION) return { kind: 'WAITING_POPULATION', dueAt, time };
-    if (execution.state === window.BUILD_QUEUE_STATE?.WAITING_RESOURCES) return { kind: 'WAITING_RESOURCES', dueAt, time };
-    if (remaining > 0) return { kind: 'COUNTDOWN', dueAt, time };
-    return { kind: 'OVERDUE', dueAt, time: null };
-}
-
-function renderBuildQueueOverviewWaitingStatus(villageId) {
-    const status = getBuildQueueOverviewWaitingStatus(villageId);
-    if (status.kind === 'COUNTDOWN') {
-        return `<div style="margin-top:3px;border-top:1px solid #c1a264;padding-top:3px;color:#888;">${t('buildQueue.nextAttemptIn', { time: status.time })}</div>`;
-    }
-    const keys = {
-        RECONCILING: 'buildQueue.statusReconciling',
-        WAITING_LEASE: 'buildQueue.statusWaitingTab',
-        INTERACTION_DEFERRED: 'buildQueue.statusInteractionDeferred',
-        HARD_STOP: 'buildQueue.statusHardStop',
-        UNCERTAIN: 'buildQueue.statusUncertain',
-        SOFT_PAUSED: 'buildQueue.statusSoftPause',
-        WAITING_SLOT: 'buildQueue.statusWaitingSlot',
-        WAITING_POPULATION: 'buildQueue.statusWaitingPopulation',
-        WAITING_RESOURCES: 'buildQueue.statusWaitingResources',
-        OVERDUE: 'buildQueue.statusOverdue'
-    };
-    const color = status.kind === 'HARD_STOP' ? '#a00' :
-        (status.kind === 'UNCERTAIN' || status.kind === 'SOFT_PAUSED' || status.kind === 'OVERDUE') ? '#a60' : '#777';
-    const statusLine = `<div style="margin-top:3px;color:${color};">${t(keys[status.kind] || keys.OVERDUE)}</div>`;
-    const nextLine = status.time
-        ? `<div style="margin-top:2px;color:#888;">${t('buildQueue.nextAttemptIn', { time: status.time })}</div>`
-        : '';
-    return statusLine + nextLine;
-}
-
-/**
  * Renders the WAITING (fake/local, not yet submitted to the server) queue items for a village:
  * one icon per item, orange progress bar, tooltip shows "Next attempt in" (first item, live
  * countdown to the script's next retry) or "Position N in waiting queue" (further items) — same
@@ -124,14 +65,22 @@ function renderBuildQueueOverviewWaitingStatus(villageId) {
  * @param {Document} doc
  */
 function renderFakeQueueIcons(cell, villageId, allBuildingsImgs, doc) {
-    const queueBuildIds = bqGet('building_queue', villageId) || [];
-    if (!queueBuildIds.length) return;
+    const queueItems = getBuildQueueItems(villageId);
+    if (!queueItems.length) return;
 
-    queueBuildIds.forEach(function (id, fakeIndex) {
-        const buildingName = doc.querySelector('.visual-label-' + id)?.getAttribute('data-title') || id;
+    // Scheduled time (ms epoch) when addToBuildQueue() will next fire for this village
+    const scheduledEndTime = parseInt(localStorage.getItem('endTime_' + getBuildQueueTimeoutId(villageId))) || 0;
+
+    queueItems.forEach(function ({ buildId: id }, fakeIndex) {
+        const buildingName = getBuildingDisplayName(id, doc);
 
         function getBodyHtml() {
-            if (fakeIndex === 0) return renderBuildQueueOverviewWaitingStatus(villageId);
+            if (fakeIndex === 0 && scheduledEndTime > 0) {
+                const fmt = formatQueueRemaining(scheduledEndTime - Date.now());
+                return fmt
+                    ? `<div style="margin-top:3px;border-top:1px solid #c1a264;padding-top:3px;color:#888;">${t('buildQueue.nextAttemptIn', { time: fmt })}</div>`
+                    : `<div style="margin-top:3px;color:#aaa;">${t('buildQueue.retryingSoon')}</div>`;
+            }
             if (fakeIndex > 0) {
                 return `<div style="margin-top:3px;border-top:1px solid #c1a264;padding-top:3px;color:#aaa;">${t('buildQueue.positionInQueue', { position: fakeIndex + 1 })}</div>`;
             }
@@ -149,8 +98,8 @@ function renderFakeQueueIcons(cell, villageId, allBuildingsImgs, doc) {
         span.style.backgroundPosition = '0px 0px';
         span.style.backgroundSize = 'contain';
         span.style.backgroundRepeat = 'no-repeat';
-        span.style.width = '20px';
-        span.style.height = '20px';
+        span.style.width = '18px';
+        span.style.height = '18px';
         span.style.marginRight = '3px';
         span.style.position = 'relative';
         span.style.display = 'inline-block';
@@ -191,7 +140,7 @@ function renderBuildQueueOverviewCell(cell, villageId, doc, allBuildingsImgs) {
     cell.removeAttribute('aria-busy');
 
     const hasActive = (bqGet('building_queue_active', villageId) || []).length > 0;
-    const hasWaiting = (bqGet('building_queue', villageId) || []).length > 0;
+    const hasWaiting = getBuildQueueItems(villageId).length > 0;
 
     if (!hasActive && !hasWaiting) {
         cell.textContent = '\u2013';
@@ -211,24 +160,40 @@ function renderBuildQueueOverviewCell(cell, villageId, doc, allBuildingsImgs) {
 }
 
 /**
- * Re-renders a single village's Build Queue cell in #production_table using already-fetched
- * doc/allBuildingsImgs — used after the quick-links Build Queue overlay adds/removes/cancels an
- * item (see renderVillageBuildQueueOverlay), so the overview row doesn't show stale state until
- * the next full refresh. No-ops if the table or that village's row/cell aren't present (e.g. not
- * on the overview_villages page, or the column is disabled).
+ * Updates queue cells from the shared snapshot, including detached production rows. The
+ * quick-links overlay can supply a newer document after adding/removing/cancelling an item.
  * @param {string|number} villageId
  * @param {Document} doc - Parsed main-building page HTML for this village.
  * @param {string[]} allBuildingsImgs - All building image URLs from this village's main page.
  */
 function refreshOverviewVillagesBuildQueueRow(villageId, doc, allBuildingsImgs) {
-    const table = document.getElementById('production_table');
-    if (!table) return;
-
-    const row = table.querySelector('.quickedit-vn[data-id="' + villageId + '"]')?.closest('tr');
+    if (doc) {
+        overviewVillagesTabsState.refreshState.main.snapshots.set(String(villageId), { doc, allBuildingsImgs });
+    }
+    const row = overviewVillagesTabsState.villages.find(village => String(village.id) === String(villageId))?.row
+        || document.getElementById('production_table')?.querySelector('.quickedit-vn[data-id="' + villageId + '"]')?.closest('tr');
     const cell = row?.querySelector('.build-queue-overview-cell');
-    if (!cell) return;
+    if (cell) renderOverviewVillagesCachedBuildQueueCell(cell, villageId);
+    if (doc) refreshOverviewVillagesBuildingsRow(villageId);
+}
 
-    renderBuildQueueOverviewCell(cell, villageId, doc, allBuildingsImgs);
+function renderOverviewVillagesCachedBuildQueueCell(cell, villageId) {
+    const id = String(villageId);
+    const state = overviewVillagesTabsState.refreshState.main;
+    const snapshot = state.snapshots.get(id);
+    cell.removeAttribute('title');
+    if (state.errors.has(id)) {
+        cell.textContent = '?';
+        cell.style.color = '#c33';
+        cell.title = t('overviewVillages.buildQueueLoadError');
+        cell.removeAttribute('aria-busy');
+    } else if (snapshot && !state.inFlight.has(id)) {
+        renderBuildQueueOverviewCell(cell, villageId, snapshot.doc, snapshot.allBuildingsImgs);
+    } else {
+        cell.replaceChildren(createOverviewVillagesLoadingImage());
+        cell.setAttribute('aria-busy', 'true');
+        cell.style.textAlign = 'center';
+    }
 }
 
 /**
@@ -247,18 +212,52 @@ function applyBuildQueueOverviewCollapse(cell) {
         cell.style.maxHeight = '';
         cell.style.overflow = '';
     } else {
-        cell.style.maxHeight = '22px'; // one row of icons
+        cell.style.maxHeight = '20px'; // one row of icons
         cell.style.overflow = 'hidden';
     }
 }
 
 /**
- * Adds a "Build Queue" column to the multi-village table (#production_table) on the
- * screen=overview_villages page, showing each village's active build queue at a glance.
- * Only runs when the account has more than one village. Cached local/official state renders
- * immediately; a village with no snapshot is loaded only when its cell receives pointer or
- * keyboard interest, avoiding an all-village request burst on every overview visit.
+ * Refreshes visible production rows through the main-page batch shared with Buildings.
  */
+function refreshOverviewVillagesBuildQueue(villages) {
+    const table = document.getElementById('production_table');
+    if (!table) return Promise.resolve();
+    const visibleVillages = villages || getOverviewVillagesVisibleVillages();
+    const villagesWithQueue = visibleVillages.filter(function (village) {
+        const row = table.querySelector('.quickedit-vn[data-id="' + village.id + '"]')?.closest('tr');
+        return !!row?.querySelector('.build-queue-overview-cell');
+    });
+    return refreshOverviewVillagesMainPages(villagesWithQueue);
+}
+
+function createOverviewVillagesBuildQueueHeader() {
+    const th = document.createElement('th');
+    th.className = 'build-queue-overview-header';
+    th.style.position = 'relative';
+    th.style.textAlign = 'center';
+    th.textContent = t('buildQueue.title');
+    const toggleIcon = document.createElement('img');
+    toggleIcon.className = 'build-queue-overview-toggle';
+    toggleIcon.style.cssText = 'position:absolute;top:2px;left:2px;width:12px;height:12px;cursor:pointer;';
+    function updateToggle(icon) {
+        icon.src = 'https://dspt.innogamescdn.com/asset/95eda994/graphic//icons/slide_' + (buildQueueOverviewExpanded ? 'up' : 'down') + '.png';
+        icon.alt = t(buildQueueOverviewExpanded ? 'overviewVillages.showOneRow' : 'overviewVillages.showFullQueue');
+        icon.setAttribute('data-title', icon.alt);
+    }
+    updateToggle(toggleIcon);
+    toggleIcon.addEventListener('mouseenter', function () { toggleTooltip(toggleIcon, true); });
+    toggleIcon.addEventListener('mouseleave', function () { toggleTooltip(toggleIcon, false); });
+    toggleIcon.addEventListener('click', function (event) {
+        event.preventDefault();
+        buildQueueOverviewExpanded = !buildQueueOverviewExpanded;
+        document.querySelectorAll('.build-queue-overview-toggle').forEach(updateToggle);
+        document.querySelectorAll('.build-queue-overview-cell').forEach(applyBuildQueueOverviewCollapse);
+    });
+    th.appendChild(toggleIcon);
+    return th;
+}
+
 function injectOverviewVillagesBuildQueueColumn() {
     if (!settings_cookies.general['show__overview_villages_queue']) return;
     if (!game_data?.player?.villages || game_data.player.villages < 2) return;
@@ -267,115 +266,211 @@ function injectOverviewVillagesBuildQueueColumn() {
     if (!table) return;
 
     const headerRow = table.querySelector('thead tr');
-    if (!headerRow || headerRow.querySelector('.build-queue-overview-header')) return;
-
-    const th = document.createElement('th');
-    th.className = 'build-queue-overview-header';
-    th.style.position = 'relative';
-    th.style.textAlign = 'center';
-    th.textContent = t('buildQueue.title');
-
-    const toggleIcon = document.createElement('img');
-    toggleIcon.style.cssText = 'position:absolute;top:2px;left:2px;width:12px;height:12px;cursor:pointer;';
-    toggleIcon.src = 'https://dspt.innogamescdn.com/asset/95eda994/graphic//icons/slide_down.png';
-    toggleIcon.alt = t('overviewVillages.showFullQueue');
-    toggleIcon.title = t('overviewVillages.showFullQueue');
-    toggleIcon.addEventListener('click', function (event) {
-        event.preventDefault();
-        buildQueueOverviewExpanded = !buildQueueOverviewExpanded;
-        toggleIcon.src = 'https://dspt.innogamescdn.com/asset/95eda994/graphic//icons/slide_' + (buildQueueOverviewExpanded ? 'up' : 'down') + '.png';
-        toggleIcon.alt = buildQueueOverviewExpanded ? t('overviewVillages.showOneRow') : t('overviewVillages.showFullQueue');
-        toggleIcon.title = buildQueueOverviewExpanded ? t('overviewVillages.showOneRow') : t('overviewVillages.showFullQueue');
-        table.querySelectorAll('.build-queue-overview-cell').forEach(applyBuildQueueOverviewCollapse);
-    });
-    th.appendChild(toggleIcon);
-    headerRow.appendChild(th);
+    if (!headerRow) return;
+    if (!headerRow.querySelector('.build-queue-overview-header')) {
+        headerRow.appendChild(createOverviewVillagesBuildQueueHeader());
+    }
 
     table.querySelectorAll('tbody tr').forEach(function (row) {
         const villageId = row.querySelector('.quickedit-vn[data-id]')?.getAttribute('data-id');
-        if (!villageId) return;
+        if (!villageId || row.querySelector('.build-queue-overview-cell')) return;
 
         const cell = document.createElement('td');
         cell.className = 'build-queue-overview-cell';
-        cell.style.textAlign = 'center';
+        renderOverviewVillagesCachedBuildQueueCell(cell, villageId);
         row.appendChild(cell);
 
-        const cached = window.PremiumFeaturesBuildState?.get?.(villageId);
-        const cachedImages = cached?.official?.catalog?.allBuildingsImgs || [];
-        if (cached?.official?.fetchedAt || cached?.queue?.length) {
-            renderBuildQueueOverviewCell(cell, villageId, document, cachedImages);
-            cell.dataset.twpfFreshness = 'stale';
-            return;
-        }
-
-        // An unseen village has no useful local snapshot yet.  Load it on explicit interest,
-        // rather than turning every overview visit (and every tab) into an all-village burst.
-        cell.textContent = '…';
-        cell.tabIndex = 0;
-        const load = function () {
-            if (cell.dataset.buildQueueLoadStarted) return;
-            cell.dataset.buildQueueLoadStarted = '1';
-            cell.replaceChildren(createWidgetLoadingElement('30px'));
-            cell.setAttribute('aria-busy', 'true');
-            fetchVillageMainPage(villageId).then(({ doc }) => {
-                if (typeof observeBuildQueueDocument === 'function') observeBuildQueueDocument(doc, villageId, 'overview-interest');
-                else parseAndStoreQueueState(doc, villageId);
-                const { allBuildingsImgs } = getAllBuildingsImages(doc);
-                renderBuildQueueOverviewCell(cell, villageId, doc, allBuildingsImgs);
-                cell.dataset.twpfFreshness = 'fresh';
-            }).catch(() => {
-                cell.textContent = '?';
-                cell.removeAttribute('aria-busy');
-                cell.style.color = '#c33';
-                delete cell.dataset.buildQueueLoadStarted;
-            });
-        };
-        cell.addEventListener('mouseenter', load, { once: true });
-        cell.addEventListener('focus', load, { once: true });
     });
+
+}
+
+const RECRUIT_QUEUE_OVERVIEW_CACHE_TTL_MS = 30 * 60 * 1000;
+
+function renderRecruitQueueOverviewCell(cell, villageId) {
+    const queueData = bqGet('train_queue_data', villageId);
+    const queuedUnits = Object.entries(queueData || {})
+        .map(([unit, count]) => [unit, Number(count)])
+        .filter(([, count]) => count > 0);
+
+    cell.replaceChildren();
+    cell.style.cssText = 'text-align:left;min-width:76px;max-width:84px;';
+    cell.removeAttribute('aria-busy');
+    cell.removeAttribute('title');
+
+    if (!queuedUnits.length) {
+        cell.textContent = '\u2013';
+        cell.style.color = '#999';
+        cell.style.textAlign = 'center';
+        return;
+    }
+
+    let unitMetadata = {};
+    try {
+        unitMetadata = JSON.parse(localStorage.getItem('unit_managers_meta') || '{}');
+    } catch (error) {
+        unitMetadata = {};
+    }
+
+    const iconList = document.createElement('div');
+    iconList.style.cssText = 'display:flex;flex-wrap:wrap;justify-content:flex-start;align-items:center;gap:2px;';
+    cell.appendChild(iconList);
+
+    queuedUnits.forEach(function ([unit, count]) {
+        const unitName = unitMetadata[unit]?.name || unit;
+        const anchor = document.createElement('a');
+        anchor.href = '#';
+        anchor.style.cssText = 'display:inline-flex;width:18px;height:18px;align-items:center;justify-content:center;';
+        anchor.setAttribute('data-title', '<b>' + escapeHtml(unitName) + '</b>');
+        anchor.setAttribute('data-tooltip-tpl', '<div>' + escapeHtml(t('overviewVillages.troopQueueAmount', { count: count })) + '</div>');
+
+        const image = document.createElement('img');
+        image.src = unitMetadata[unit]?.img || ('graphic/unit/unit_' + unit + '.webp');
+        image.alt = unitName;
+        image.style.cssText = 'width:16px;height:16px;';
+        image.addEventListener('mouseenter', function (event) { toggleTooltip(event.target, true); });
+        image.addEventListener('mouseleave', function (event) { toggleTooltip(event.target, false); });
+        anchor.addEventListener('click', event => event.preventDefault());
+        anchor.appendChild(image);
+        iconList.appendChild(anchor);
+    });
+}
+
+function shouldRefreshRecruitQueueOverview(villageId, force) {
+    if (force) return true;
+
+    const queueData = bqGet('train_queue_data', villageId);
+    if (!queueData || typeof queueData !== 'object') return true;
+
+    const fetchedAt = Number(getTrainFinishTimes(villageId)?.fetchedAt || 0);
+    return !fetchedAt || Date.now() - fetchedAt >= RECRUIT_QUEUE_OVERVIEW_CACHE_TTL_MS;
+}
+
+function refreshOverviewVillagesRecruitQueue(villages, force = false) {
+    const table = document.getElementById('production_table');
+    if (!table || !table.querySelector('.recruit-queue-overview-cell')) return Promise.resolve();
+
+    const state = overviewVillagesTabsState.refreshState.recruitQueue;
+    const visibleVillages = villages || getOverviewVillagesVisibleVillages();
+    const rowsToFetch = visibleVillages.map(function (village) {
+        const villageId = String(village.id);
+        if (!shouldRefreshRecruitQueueOverview(villageId, force) || state.inFlight.has(villageId)) return null;
+
+        const row = table.querySelector('.quickedit-vn[data-id="' + villageId + '"]')?.closest('tr');
+        const cell = row?.querySelector('.recruit-queue-overview-cell');
+        if (!cell) return null;
+
+        cell.replaceChildren(createOverviewVillagesLoadingImage());
+        cell.setAttribute('aria-busy', 'true');
+        return { villageId, cell };
+    }).filter(Boolean);
+
+    return runWithConcurrencyLimit(rowsToFetch, function ({ villageId, cell }) {
+        const request = fetchTrainPage(villageId)
+            .then(function () {
+                renderRecruitQueueOverviewCell(cell, villageId);
+            })
+            .catch(function () {
+                if (bqGet('train_queue_data', villageId)) {
+                    renderRecruitQueueOverviewCell(cell, villageId);
+                    cell.setAttribute('data-title', t('overviewVillages.recruitQueueLoadError'));
+                    cell.addEventListener('mouseenter', function () { toggleTooltip(cell, true); });
+                    cell.addEventListener('mouseleave', function () { toggleTooltip(cell, false); });
+                } else {
+                    cell.textContent = '?';
+                    cell.style.color = '#c33';
+                    cell.setAttribute('data-title', t('overviewVillages.recruitQueueLoadError'));
+                    cell.addEventListener('mouseenter', function () { toggleTooltip(cell, true); });
+                    cell.addEventListener('mouseleave', function () { toggleTooltip(cell, false); });
+                    cell.removeAttribute('aria-busy');
+                }
+            })
+            .finally(function () { state.inFlight.delete(villageId); });
+        state.inFlight.set(villageId, request);
+        return request;
+    }, { concurrency: 1, minDelay: 100, maxDelay: 500 });
+}
+
+function renderOverviewVillagesRecruitQueueRow(villageId) {
+    const table = document.getElementById('production_table');
+    if (!table) return;
+
+    const cell = table.querySelector('.quickedit-vn[data-id="' + villageId + '"]')
+        ?.closest('tr')?.querySelector('.recruit-queue-overview-cell');
+    if (cell) renderRecruitQueueOverviewCell(cell, villageId);
+}
+
+function injectOverviewVillagesRecruitQueueColumn() {
+    if (!settings_cookies.general['show__overview_villages_recruit_queue']) return;
+    if (!game_data?.player?.villages || game_data.player.villages < 2) return;
+
+    const table = document.getElementById('production_table');
+    if (!table) return;
+
+    const headerRow = table.querySelector('thead tr');
+    if (!headerRow) return;
+    if (!headerRow.querySelector('.recruit-queue-overview-header')) {
+        const th = document.createElement('th');
+        th.className = 'recruit-queue-overview-header';
+        th.style.cssText = 'text-align:center;white-space:nowrap;';
+        const refreshIcon = document.createElement('a');
+        refreshIcon.href = '#';
+        refreshIcon.setAttribute('data-title', t('overviewVillages.refreshRecruitQueue'));
+        refreshIcon.addEventListener('mouseenter', function () { toggleTooltip(refreshIcon, true); });
+        refreshIcon.addEventListener('mouseleave', function () { toggleTooltip(refreshIcon, false); });
+        refreshIcon.setAttribute('aria-label', refreshIcon.title);
+        refreshIcon.style.cssText = 'display:inline-block;vertical-align:middle;margin-right:3px;text-decoration:none;cursor:pointer;font-size:12px;';
+        refreshIcon.textContent = '\u21bb';
+        refreshIcon.addEventListener('click', function (event) {
+            event.preventDefault();
+            if (refreshIcon.dataset.refreshing === 'true') return;
+            refreshIcon.dataset.refreshing = 'true';
+            refreshIcon.style.opacity = '0.4';
+            refreshIcon.style.pointerEvents = 'none';
+            refreshOverviewVillagesRecruitQueue(getOverviewVillagesVisibleVillages(), true)
+                .finally(function () {
+                    refreshIcon.dataset.refreshing = 'false';
+                    refreshIcon.style.opacity = '';
+                    refreshIcon.style.pointerEvents = '';
+                });
+        });
+        th.appendChild(refreshIcon);
+        th.appendChild(document.createTextNode(t('overviewVillages.recruitQueueHeader')));
+        headerRow.appendChild(th);
+    }
+
+    table.querySelectorAll('tbody tr').forEach(function (row) {
+        const villageId = row.querySelector('.quickedit-vn[data-id]')?.getAttribute('data-id');
+        if (!villageId || row.querySelector('.recruit-queue-overview-cell')) return;
+
+        const cell = document.createElement('td');
+        cell.className = 'recruit-queue-overview-cell';
+        row.appendChild(cell);
+        renderRecruitQueueOverviewCell(cell, villageId);
+    });
+
 }
 
 // Fixed column order for the per-unit troop columns (screen=overview_villages), matches the
 // game's own unit ordering (also used by navigationBar.js's icon picker).
 const storageOverviewTimesCache = {};
-const storageOverviewFetchPromises = {};
 
 /**
- * Fetches a village's /storage page and extracts its wood/stone/iron fill end-times (Unix
- * seconds, same `data-endtime` spans read by getStorageTime() in overview.js).
- * Also persists to `full_storage_times_{villageId}` (same key/format that function uses) so other
- * features benefit from the fresher data, but THIS feature's own display never reads that key
- * back — only the in-memory cache above, which is what enforces the same-page-load rule.
+ * Fetches a village's /storage page and extracts its wood/stone/iron fill end-times, by
+ * delegating to pageFetchManager.js's fetchStoragePage (shared with
+ * features/overview.js:getStorageTime, dedupes concurrent requests for the same village).
+ * Only cached in-memory here (storageOverviewTimesCache) — never re-read from localStorage —
+ * which is what enforces this feature's own same-page-load-only refresh rule.
  * @param {string|number} villageId
  * @returns {Promise<Object|null>} { wood, stone, iron } end-times, or null on failure.
  */
 function fetchVillageStorageTimes(villageId) {
     if (storageOverviewTimesCache[villageId]) return Promise.resolve(storageOverviewTimesCache[villageId]);
-    if (storageOverviewFetchPromises[villageId]) return storageOverviewFetchPromises[villageId];
 
-    const promise = new Promise((resolve) => {
-        $.ajax({
-            url: getVillageLinkBase(villageId) + 'storage',
-            type: 'GET',
-            cache: false,
-            success: function (data) {
-                const spans = $(data).find('span[data-endtime]');
-                const times = {
-                    wood: parseInt($(spans[0]).attr('data-endtime')) || 0,
-                    stone: parseInt($(spans[1]).attr('data-endtime')) || 0,
-                    iron: parseInt($(spans[2]).attr('data-endtime')) || 0
-                };
-                storageOverviewTimesCache[villageId] = times;
-                localStorage.setItem(`full_storage_times_${villageId}`, JSON.stringify(times));
-                resolve(times);
-            },
-            error: function () { resolve(null); }
-        });
-        // Not cached until it resolves — this promise itself is the in-flight de-dupe guard.
-    }).finally(() => { delete storageOverviewFetchPromises[villageId]; });
-
-    storageOverviewFetchPromises[villageId] = promise;
-    return promise;
+    return fetchStoragePage(villageId).then(function () {
+        const times = getStorageFillTimes(villageId);
+        storageOverviewTimesCache[villageId] = times;
+        return times;
+    }).catch(function () { return null; });
 }
 
 /**
@@ -418,24 +513,15 @@ function attachStorageOverviewHover(cell, villageId) {
         }).join('');
     }
 
-    function updateCountdown(event) {
+    attachLiveTooltip(cell, function () {
         cell.setAttribute('data-tooltip-tpl', getBodyHtml());
-        toggleTooltip(event.target, true);
-        cell.countdownTimeout = setTimeout(() => updateCountdown(event), 1000);
-    }
+    }, { canShow: () => isOverviewVillageVisible(villageId) });
 
-    cell.addEventListener('mouseenter', function (event) {
-        cell.setAttribute('data-tooltip-tpl', getBodyHtml());
-        toggleTooltip(event.target, true);
-        updateCountdown(event);
-
+    cell.addEventListener('mouseenter', function () {
+        if (!isOverviewVillageVisible(villageId)) return;
         fetchVillageStorageTimes(villageId).then(function () {
             cell.setAttribute('data-tooltip-tpl', getBodyHtml());
         });
-    });
-    cell.addEventListener('mouseleave', function (event) {
-        toggleTooltip(event.target, false);
-        clearTimeout(cell.countdownTimeout);
     });
 }
 
@@ -464,3 +550,4 @@ function injectOverviewVillagesStorageHover() {
         attachStorageOverviewHover(cell, villageId);
     });
 }
+

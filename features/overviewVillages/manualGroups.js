@@ -1,9 +1,11 @@
 const OVERVIEW_MANUAL_GROUPS_STORAGE_PREFIX = 'twpf_overview_manual_groups_v1';
-const OVERVIEW_MANUAL_GROUP_NAVIGATION_KEY = 'twpf_overview_manual_group_navigation_v1';
+const OVERVIEW_MANUAL_GROUP_NAVIGATION_PREFIX = 'twpf_overview_manual_group_navigation_v2';
+const OVERVIEW_GROUP_ORDER_STORAGE_PREFIX = 'twpf_overview_group_order_v1';
 
 const overviewManualGroupsState = {
     groups: null,
     groupFilter: '',
+    subTab: 'manual',
     selectedVillageIds: new Set(),
     sortBy: 'name',
     sortDirection: 'asc'
@@ -13,6 +15,12 @@ function getOverviewManualGroupsStorageKey() {
     const world = game_data?.world || window.location.hostname || 'unknown_world';
     const player = game_data?.player?.id || 'unknown_player';
     return `${OVERVIEW_MANUAL_GROUPS_STORAGE_PREFIX}_${world}_${player}`;
+}
+
+function getOverviewManualGroupNavigationKey() {
+    const world = game_data?.world || window.location.hostname || 'unknown_world';
+    const player = game_data?.player?.id || 'unknown_player';
+    return `${OVERVIEW_MANUAL_GROUP_NAVIGATION_PREFIX}_${world}_${player}`;
 }
 
 function normalizeOverviewManualGroup(group, index) {
@@ -48,10 +56,83 @@ function saveOverviewManualGroups(groups) {
     localStorage.setItem(getOverviewManualGroupsStorageKey(), JSON.stringify(normalized));
 }
 
+function getOverviewGroupOrderStorageKey() {
+    const world = game_data?.world || window.location.hostname || 'unknown_world';
+    const player = game_data?.player?.id || 'unknown_player';
+    return `${OVERVIEW_GROUP_ORDER_STORAGE_PREFIX}_${world}_${player}`;
+}
+
+function loadOverviewGroupOrder() {
+    try {
+        const value = JSON.parse(localStorage.getItem(getOverviewGroupOrderStorageKey()) || '[]');
+        return Array.isArray(value) ? value.map(String) : [];
+    } catch (error) {
+        return [];
+    }
+}
+
+function saveOverviewGroupOrder(groupIds) {
+    localStorage.setItem(getOverviewGroupOrderStorageKey(), JSON.stringify(groupIds.map(String)));
+}
+
+/** Groups missing from the saved order keep their default order after the ordered ones. */
+function applyOverviewGroupOrder(groups) {
+    const order = loadOverviewGroupOrder();
+    const position = group => {
+        const index = order.indexOf(group.id);
+        return index === -1 ? order.length : index;
+    };
+    return groups.map((group, index) => ({ group, index }))
+        .sort((left, right) => position(left.group) - position(right.group) || left.index - right.index)
+        .map(item => item.group);
+}
+
+function isOverviewDynamicGroupAvailable(groupId) {
+    return typeof isOverviewDynamicGroupEnabled === 'function' && isOverviewDynamicGroupEnabled(groupId);
+}
+
+/** Manual groups plus the dynamic groups enabled in the overview, in the user's menu order. */
+function getOverviewAllGroups() {
+    const groups = loadOverviewManualGroups().map(group => ({ id: group.id, name: group.name, type: 'manual' }));
+    if (typeof getOverviewDynamicGroups === 'function') {
+        getOverviewDynamicGroups().filter(group => group.enabled).forEach(group => {
+            groups.push({ id: group.id, name: group.name, type: 'dynamic' });
+        });
+    }
+    return applyOverviewGroupOrder(groups);
+}
+
+/** Village ids of a manual or enabled dynamic group; `villages` supplements the villages_info cache. */
+function getOverviewGroupVillageIds(groupId, villages) {
+    const manualGroup = loadOverviewManualGroups().find(group => group.id === groupId);
+    if (manualGroup) return manualGroup.villageIds.slice();
+    if (isOverviewDynamicGroupAvailable(groupId)) {
+        return getOverviewDynamicGroupNavigationVillageIds(groupId, villages);
+    }
+    return [];
+}
+
 function getOverviewManualGroupNavigation() {
     try {
-        const value = JSON.parse(localStorage.getItem(OVERVIEW_MANUAL_GROUP_NAVIGATION_KEY) || 'null');
-        return value && value.groupId && Array.isArray(value.villageIds) ? value : null;
+        const value = JSON.parse(localStorage.getItem(getOverviewManualGroupNavigationKey()) || 'null');
+        if (!value || !value.groupId || !Array.isArray(value.villageIds)) return null;
+        const manualGroup = loadOverviewManualGroups().find(group => group.id === value.groupId);
+        if (manualGroup) return { groupId: value.groupId, villageIds: manualGroup.villageIds.slice() };
+        if (!isOverviewDynamicGroupAvailable(value.groupId)) {
+            setOverviewManualGroupNavigation('', []);
+            return null;
+        }
+        if (!value.villageIds.length) {
+            const currentVillages = typeof overviewVillagesTabsState !== 'undefined'
+                ? overviewVillagesTabsState.villages
+                : [];
+            const villageIds = getOverviewDynamicGroupNavigationVillageIds(value.groupId, currentVillages);
+            if (villageIds.length) {
+                value.villageIds = villageIds;
+                setOverviewManualGroupNavigation(value.groupId, villageIds);
+            }
+        }
+        return value;
     } catch (error) {
         return null;
     }
@@ -59,10 +140,10 @@ function getOverviewManualGroupNavigation() {
 
 function setOverviewManualGroupNavigation(groupId, villageIds) {
     if (!groupId) {
-        localStorage.removeItem(OVERVIEW_MANUAL_GROUP_NAVIGATION_KEY);
+        localStorage.removeItem(getOverviewManualGroupNavigationKey());
         return;
     }
-    localStorage.setItem(OVERVIEW_MANUAL_GROUP_NAVIGATION_KEY, JSON.stringify({
+    localStorage.setItem(getOverviewManualGroupNavigationKey(), JSON.stringify({
         groupId: String(groupId),
         villageIds: villageIds.map(String)
     }));
@@ -78,21 +159,37 @@ function getOverviewManualGroupNames(groupIds, groups) {
 }
 
 function isOverviewManualVillageVisible(village) {
-    const group = loadOverviewManualGroups().find(item => item.id === overviewManualGroupsState.groupFilter);
-    return !overviewManualGroupsState.groupFilter || !group || group.villageIds.includes(String(village.id));
+    const groupId = overviewManualGroupsState.groupFilter;
+    if (!groupId) return true;
+    const group = loadOverviewManualGroups().find(item => item.id === groupId);
+    if (group) return group.villageIds.includes(String(village.id));
+    if (isOverviewDynamicGroupAvailable(groupId)) {
+        return getOverviewDynamicGroupMatch(groupId, village) === true;
+    }
+    return true;
 }
 
 function restoreOverviewManualGroupFilter() {
     if (overviewManualGroupsState.groupFilter) return;
     const navigation = getOverviewManualGroupNavigation();
-    if (navigation && loadOverviewManualGroups().some(group => group.id === navigation.groupId)) {
-        overviewManualGroupsState.groupFilter = navigation.groupId;
-    }
+    if (!navigation) return;
+    const manualGroupExists = loadOverviewManualGroups().some(group => group.id === navigation.groupId);
+    const dynamicGroupEnabled = isOverviewDynamicGroupAvailable(navigation.groupId);
+    if (manualGroupExists || dynamicGroupEnabled) overviewManualGroupsState.groupFilter = navigation.groupId;
+    else setOverviewManualGroupNavigation('', []);
 }
 
 function getOverviewManualGroupVillages(villages) {
     restoreOverviewManualGroupFilter();
-    return villages.filter(isOverviewManualVillageVisible);
+    const visibleVillages = villages.filter(isOverviewManualVillageVisible);
+    const groupId = overviewManualGroupsState.groupFilter;
+    if (isOverviewDynamicGroupAvailable(groupId)) {
+        setOverviewManualGroupNavigation(
+            groupId,
+            getOverviewDynamicGroupNavigationVillageIds(groupId, villages)
+        );
+    }
+    return visibleVillages;
 }
 
 function getOverviewManualVillageSortValue(village, sortBy) {
@@ -125,8 +222,7 @@ function getOverviewManualVillageLink(villageId, originalHref) {
 
 function setOverviewManualGroupFilter(panel, villages, groupId, onChange) {
     overviewManualGroupsState.groupFilter = groupId;
-    const group = loadOverviewManualGroups().find(item => item.id === groupId);
-    setOverviewManualGroupNavigation(groupId, group?.villageIds || []);
+    setOverviewManualGroupNavigation(groupId, getOverviewGroupVillageIds(groupId, villages));
     if (panel) renderOverviewManualGroupsPanel(panel, villages);
     if (typeof onChange === 'function') onChange();
     else if (typeof refreshOverviewVillagesGroupFilter === 'function') refreshOverviewVillagesGroupFilter();
@@ -143,7 +239,7 @@ function createOverviewManualButton(text, onClick) {
 
 function createOverviewManualGroupMenu(villages, onChange) {
     restoreOverviewManualGroupFilter();
-    const groups = loadOverviewManualGroups();
+    const groups = getOverviewAllGroups();
     const menu = document.createElement('div');
     menu.className = 'vis_item';
     menu.style.textAlign = 'center';
@@ -179,7 +275,7 @@ function createOverviewManualGroupMenu(villages, onChange) {
     return menu;
 }
 
-function createOverviewManualGroupTypeMenu() {
+function createOverviewManualGroupTypeMenu(panel, villages) {
     const table = document.createElement('table');
     table.className = 'vis modemenu';
     table.style.width = '100%';
@@ -187,18 +283,22 @@ function createOverviewManualGroupTypeMenu() {
     const row = table.insertRow();
 
     [
-        ['overviewVillages.manualGroupsDynamic', false],
-        ['overviewVillages.manualGroupsTitle', true],
-        ['overviewVillages.manualGroupsMenuTab', false]
-    ].forEach(function ([key, selected]) {
+        { id: 'dynamic', key: 'overviewVillages.manualGroupsDynamic' },
+        { id: 'manual', key: 'overviewVillages.manualGroupsTitle' },
+        { id: 'menu', key: 'overviewVillages.manualGroupsMenuTab' }
+    ].forEach(function (item) {
         const cell = row.insertCell();
         cell.style.textAlign = 'center';
         cell.style.width = '33.333333333333%';
-        if (selected) cell.className = 'selected';
+        if (item.id === overviewManualGroupsState.subTab) cell.className = 'selected';
         const link = document.createElement('a');
         link.href = '#';
-        link.textContent = t(key);
-        link.addEventListener('click', event => event.preventDefault());
+        link.textContent = t(item.key);
+        link.addEventListener('click', function (event) {
+            event.preventDefault();
+            overviewManualGroupsState.subTab = item.id;
+            renderOverviewManualGroupsPanel(panel, villages);
+        });
         cell.appendChild(link);
     });
 
@@ -261,7 +361,9 @@ function createOverviewManualGroupConfig(panel, villages, groups) {
         const deleteLink = document.createElement('a');
         deleteLink.href = '#';
         deleteLink.className = 'float_right';
-        deleteLink.title = t('overviewVillages.manualGroupsDelete');
+        deleteLink.setAttribute('data-title', t('overviewVillages.manualGroupsDelete'));
+        deleteLink.addEventListener('mouseenter', function () { toggleTooltip(deleteLink, true); });
+        deleteLink.addEventListener('mouseleave', function () { toggleTooltip(deleteLink, false); });
         const deleteImage = document.createElement('img');
         deleteImage.src = '/graphic/delete_14.png';
         deleteImage.alt = t('overviewVillages.manualGroupsDelete');
@@ -282,7 +384,9 @@ function createOverviewManualGroupConfig(panel, villages, groups) {
         const renameLink = document.createElement('a');
         renameLink.href = '#';
         renameLink.style.margin = '0 5px';
-        renameLink.title = t('overviewVillages.manualGroupsRename');
+        renameLink.setAttribute('data-title', t('overviewVillages.manualGroupsRename'));
+        renameLink.addEventListener('mouseenter', function () { toggleTooltip(renameLink, true); });
+        renameLink.addEventListener('mouseleave', function () { toggleTooltip(renameLink, false); });
         const renameImage = document.createElement('img');
         renameImage.src = '/graphic/rename.png';
         renameImage.alt = t('overviewVillages.manualGroupsRename');
@@ -492,11 +596,63 @@ function createOverviewManualAssignmentTable(panel, villages, groups) {
     return form;
 }
 
+function renderOverviewGroupOrderPanel(panel, villages) {
+    const groups = getOverviewAllGroups();
+    const table = document.createElement('table');
+    table.className = 'vis overview_table';
+    table.style.width = '100%';
+
+    const header = table.insertRow();
+    const heading = document.createElement('th');
+    heading.colSpan = 2;
+    heading.textContent = t('overviewVillages.manualGroupsMenuOrder');
+    header.appendChild(heading);
+
+    groups.forEach(function (group, index) {
+        const row = table.insertRow();
+        row.className = 'row_' + (index % 2 ? 'b' : 'a');
+        row.insertCell().textContent = group.name;
+        const actions = row.insertCell();
+        actions.style.width = '70px';
+        actions.style.textAlign = 'center';
+
+        [
+            { offset: -1, symbol: '\u25B2', key: 'overviewVillages.manualGroupsMoveUp' },
+            { offset: 1, symbol: '\u25BC', key: 'overviewVillages.manualGroupsMoveDown' }
+        ].forEach(function (move) {
+            const target = index + move.offset;
+            const button = createOverviewManualButton(move.symbol, function () {
+                const ids = groups.map(item => item.id);
+                ids.splice(target, 0, ids.splice(index, 1)[0]);
+                saveOverviewGroupOrder(ids);
+                if (typeof renderOverviewVillagesGroupMenu === 'function') renderOverviewVillagesGroupMenu();
+                renderOverviewManualGroupsPanel(panel, villages);
+            });
+            button.setAttribute('data-title', t(move.key, { name: group.name }));
+            button.addEventListener('mouseenter', function () { toggleTooltip(button, true); });
+            button.addEventListener('mouseleave', function () { toggleTooltip(button, false); });
+            button.setAttribute('aria-label', button.title);
+            button.disabled = target < 0 || target >= groups.length;
+            actions.appendChild(button);
+        });
+    });
+
+    panel.appendChild(table);
+}
+
 function renderOverviewManualGroupsPanel(panel, villages) {
     const groups = loadOverviewManualGroups();
     restoreOverviewManualGroupFilter();
     panel.replaceChildren();
-    panel.appendChild(createOverviewManualGroupTypeMenu());
+    panel.appendChild(createOverviewManualGroupTypeMenu(panel, villages));
+    if (overviewManualGroupsState.subTab === 'dynamic') {
+        renderOverviewDynamicGroupsPanel(panel, villages);
+        return;
+    }
+    if (overviewManualGroupsState.subTab === 'menu') {
+        renderOverviewGroupOrderPanel(panel, villages);
+        return;
+    }
     panel.appendChild(createOverviewManualGroupConfig(panel, villages, groups));
     const separator = document.createElement('hr');
     separator.size = '3';

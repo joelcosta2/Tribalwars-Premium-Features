@@ -5,6 +5,32 @@ function getVillageProfileNoteId() {
     return villageId || game_data?.village?.id || null;
 }
 
+function isOwnVillageProfile(villageId) {
+    const playerId = String(game_data?.player?.id || '');
+    if (!playerId || villageId == null) return false;
+
+    const village = Object.values(typeof TWMap !== 'undefined' ? TWMap.villages || {} : {})
+        .find(candidate => String(candidate.id) === String(villageId));
+    if (village) return String(village.owner) === playerId;
+
+    const raw = typeof mapDataGetRaw === 'function' ? mapDataGetRaw('map_villages') : '';
+    const escapedVillageId = String(villageId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = raw && raw.match(new RegExp('^' + escapedVillageId + ',[^,]*,[^,]*,[^,]*,(\\d+),', 'm'));
+    return !!match && match[1] === playerId;
+}
+
+function getVillageProfileNoteValue(villageId) {
+    return isOwnVillageProfile(villageId)
+        ? notepadGet(villageId)
+        : villageProfileNoteGet(villageId);
+}
+
+function setVillageProfileNoteValue(villageId, text) {
+    return isOwnVillageProfile(villageId)
+        ? notepadSet(villageId, text)
+        : villageProfileNoteSet(villageId, text);
+}
+
 function getVillageProfileRightColumn() {
     return document.querySelector('#content_value > table > tbody > tr > td:nth-child(2)');
 }
@@ -13,7 +39,7 @@ function renderVillageProfileNote(container, villageId) {
     const body = container.querySelector('#village_profile_note_body');
     const editLink = container.querySelector('#village_profile_note_edit');
     const viewRow = container.querySelector('#village_profile_note_view');
-    const note = villageProfileNoteGet(villageId);
+    const note = getVillageProfileNoteValue(villageId);
     body.innerHTML = note ? convertBBCodeToHTML(note) : '';
     body.style.whiteSpace = 'pre-wrap';
     if (note) resolveNotepadBBCodeLinks(body);
@@ -23,7 +49,7 @@ function renderVillageProfileNote(container, villageId) {
 
 function openVillageProfileNoteEditor(container, villageId) {
     const textarea = container.querySelector('#village_profile_note_text');
-    textarea.value = villageProfileNoteGet(villageId);
+    textarea.value = getVillageProfileNoteValue(villageId);
     BBCodes.target = { 0: textarea };
     listenTextAreas();
     container.querySelector('#village_profile_note_view').style.display = 'none';
@@ -94,7 +120,7 @@ function buildVillageProfileNote(villageId) {
     saveButton.value = t('button.save');
     saveButton.style.marginTop = '5px';
     saveButton.addEventListener('click', async () => {
-        await villageProfileNoteSet(villageId, textarea.value);
+        await setVillageProfileNoteValue(villageId, textarea.value);
         renderVillageProfileNote(container, villageId);
         closeVillageProfileNoteEditor(container);
     });
@@ -121,35 +147,11 @@ function buildVillageProfileNote(villageId) {
 }
 
 function injectVillageProfileNote() {
+    if (document.getElementById('village_profile_note')) return;
+
     const villageId = getVillageProfileNoteId();
     const rightColumn = getVillageProfileRightColumn();
     if (!villageId || !rightColumn) return;
 
-    const existing = document.getElementById('village_profile_note');
-    const hydration = window.PremiumFeaturesHydration?.villageProfileNotes;
-    if (existing) {
-        if (hydration?.status !== 'PENDING') {
-            renderVillageProfileNote(existing, String(villageId));
-            const editLink = existing.querySelector('#village_profile_note_edit');
-            if (editLink) {
-                editLink.removeAttribute('aria-disabled');
-                editLink.style.pointerEvents = '';
-            }
-        }
-        return;
-    }
-
-    const container = buildVillageProfileNote(String(villageId));
-    rightColumn.insertBefore(container, rightColumn.firstChild);
-    if (hydration?.status === 'PENDING') {
-        const editLink = container.querySelector('#village_profile_note_edit');
-        if (editLink) {
-            editLink.setAttribute('aria-disabled', 'true');
-            editLink.style.pointerEvents = 'none';
-        }
-        if (!hydration.villageProfileRefreshRegistered) {
-            hydration.villageProfileRefreshRegistered = true;
-            hydration.promise.then(injectVillageProfileNote);
-        }
-    }
+    rightColumn.insertBefore(buildVillageProfileNote(String(villageId)), rightColumn.firstChild);
 }

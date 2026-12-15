@@ -30,39 +30,36 @@ function getStorageTime(callback) {
     }
 
     if (game_data) {
-        $.ajax({
-            url: game_data.link_base_pure + 'storage',
-            method: "GET",
-            success: function (data) {
-                var spans = $(data).find("span[data-endtime]");
-                var fullStorageTimes = {
-                    wood: $(spans[0]).attr("data-endtime"),
-                    stone: $(spans[1]).attr("data-endtime"),
-                    iron: $(spans[2]).attr("data-endtime")
-                };
-                const villageId = game_data.village?.id || 'unknown';
-                localStorage.setItem(`full_storage_times_${villageId}`, JSON.stringify(fullStorageTimes));
+        fetchStoragePage(game_data.village?.id).then(function () {
+            const fullStorageTimes = getStorageFillTimes(game_data.village?.id);
+            //hovers resources
+            addRessourcesHover(fullStorageTimes);
 
-                //hovers resources
-                addRessourcesHover(fullStorageTimes);
-                
-                if (fullStorageTimes) {
-                    minTime = Math.min(...Object.values(fullStorageTimes));
-                    var now = Math.floor(Timing.getCurrentServerTime() / 1000);
-                    var remaining = minTime - now;
-                    
-                    if(remaining) {
-                        var hours = Math.floor(remaining / 3600).toString().padStart(2, '0');
-                        var minutes = Math.floor((remaining % 3600) / 60).toString().padStart(2, '0');
-                        var seconds = (remaining % 60).toString().padStart(2, '0');
-                        
-                        addToVisualLabelExtra('storage', `${hours}:${minutes}:${seconds}`, true, minTime);
-                    }
+            if (fullStorageTimes) {
+                ['wood', 'stone', 'iron'].forEach(function (resource) {
+                    if (!(fullStorageTimes[resource] > 0)) clearExtraLabels(resource);
+                });
+                const now = Math.floor(Timing.getCurrentServerTime() / 1000);
+                const hasFullResource = ['wood', 'stone', 'iron'].some(resource => !(fullStorageTimes[resource] > 0));
+                const validTimes = Object.values(fullStorageTimes).filter(time => time > now);
+                minTime = validTimes.length ? Math.min(...validTimes) : 0;
+                var remaining = minTime - now;
+
+                if (hasFullResource) {
+                    addToVisualLabelExtra('storage', t('common.full'));
+                } else if (remaining > 0) {
+                    var hours = Math.floor(remaining / 3600).toString().padStart(2, '0');
+                    var minutes = Math.floor((remaining % 3600) / 60).toString().padStart(2, '0');
+                    var seconds = (remaining % 60).toString().padStart(2, '0');
+
+                    addToVisualLabelExtra('storage', `${hours}:${minutes}:${seconds}`, true, minTime);
                 }
-
-                // Call callback after cache is updated
-                if (typeof callback === 'function') callback(minTime);
             }
+
+            // Call callback after cache is updated
+            if (typeof callback === 'function') callback(minTime);
+        }, function () {
+            if (typeof callback === 'function') callback(minTime);
         });
     } else {
         // If setting is disabled, call callback immediately
@@ -96,8 +93,8 @@ function addRessourcesHover(fullStorageTimes) {
                             const resourceHover = localStorage.getItem('resourceHover');
                             if (resourceHover) {
                                 const villageId = game_data.village?.id || 'unknown';
-                                const latestTimes = JSON.parse(localStorage.getItem(`full_storage_times_${villageId}`)) || {};
-                                startResourceTimerFull(parseInt(latestTimes[resourceHover]), bodyElement);
+                                const latestTimes = getStorageFillTimes(villageId) || {};
+                                updateResourceHoverTimer(latestTimes[resourceHover], bodyElement);
                             }
                         }, 500);
 
@@ -107,14 +104,14 @@ function addRessourcesHover(fullStorageTimes) {
 
                         parentInfoBox.addEventListener("mouseenter", function () {
                             const villageId = game_data.village?.id || 'unknown';
-                            const latestTimes = JSON.parse(localStorage.getItem(`full_storage_times_${villageId}`)) || {};
-                            startResourceTimerFull(parseInt(latestTimes[resourceId]), bodyElement);
+                            const latestTimes = getStorageFillTimes(villageId) || {};
+                            updateResourceHoverTimer(latestTimes[resourceId], bodyElement);
                             localStorage.setItem('resourceHover', resourceId);
                         });
                         iconBox.addEventListener("mouseenter", function () {
                             const villageId = game_data.village?.id || 'unknown';
-                            const latestTimes = JSON.parse(localStorage.getItem(`full_storage_times_${villageId}`)) || {};
-                            startResourceTimerFull(parseInt(latestTimes[resourceId]), bodyElement);
+                            const latestTimes = getStorageFillTimes(villageId) || {};
+                            updateResourceHoverTimer(latestTimes[resourceId], bodyElement);
                             localStorage.setItem('resourceHover', resourceId);
                         });
                         parentInfoBox.addEventListener("mouseleave", function () {
@@ -137,10 +134,10 @@ function addRessourcesHover(fullStorageTimes) {
  */
 function getWoodInfo() {
     const villageId = game_data.village?.id || 'unknown';
-    const storageFullTime = JSON.parse(localStorage.getItem(`full_storage_times_${villageId}`));
+    const storageFullTime = getStorageFillTimes(villageId);
     if (storageFullTime) {
         const fullTime = storageFullTime['wood'];
-        if (fullTime) {
+        if (fullTime > 0) {
             var remaining = endTimeToTimer(fullTime);
             if(remaining) {
                 const wood = document.getElementById('wood');
@@ -154,6 +151,7 @@ function getWoodInfo() {
             } 
         }
     }
+    clearExtraLabels('wood');
     return {};
 }
 
@@ -163,10 +161,10 @@ function getWoodInfo() {
  */
 function getStoneInfo() {
     const villageId = game_data.village?.id || 'unknown';
-    const storageFullTime = JSON.parse(localStorage.getItem(`full_storage_times_${villageId}`));
+    const storageFullTime = getStorageFillTimes(villageId);
     if (storageFullTime) {
         const fullTime = storageFullTime['stone'];
-        if (fullTime) {
+        if (fullTime > 0) {
             var remaining = endTimeToTimer(fullTime);
             if(remaining) {
                 const stone = document.getElementById('stone');
@@ -181,6 +179,7 @@ function getStoneInfo() {
             }
         }
     }
+    clearExtraLabels('stone');
     return {};
 }
 
@@ -190,10 +189,10 @@ function getStoneInfo() {
  */
 function getIronInfo() {
     const villageId = game_data.village?.id || 'unknown';
-    const storageFullTime = JSON.parse(localStorage.getItem(`full_storage_times_${villageId}`));
+    const storageFullTime = getStorageFillTimes(villageId);
     if (storageFullTime) {
         const fullTime = storageFullTime['iron'];
-        if (fullTime) {
+        if (fullTime > 0) {
             var remaining = endTimeToTimer(fullTime);
 
             if(remaining) {
@@ -209,6 +208,7 @@ function getIronInfo() {
             }
         }
     }
+    clearExtraLabels('iron');
     return {};
 }
 
@@ -251,22 +251,18 @@ function getWallTime() {
 }
 
 /**
- * Fetches the market page and injects an "available/total" merchant count label
+ * Reads the cached market snapshot and injects an "available/total" merchant count label
  * onto the market building tile.
  * @returns {string}
  */
 function getMarketInfo() {
     if (game_data) {
-        $.ajax({
-            url: game_data.link_base_pure + 'market',
-            method: "GET",
-            success: function (data) {
-                const market_merchant_available_count = $(data).find("#market_merchant_available_count").text();
-                const market_merchant_total_count = $(data).find("#market_merchant_total_count").text();
-                if(market_merchant_available_count && market_merchant_total_count)
-                addToVisualLabelExtra('market', `${market_merchant_available_count}\/${market_merchant_total_count}`);
-            }
-        })
+        const villageId = game_data.village?.id;
+        const snapshot = typeof bqGet === 'function' ? bqGet('market_transports', villageId) : null;
+        const merchants = snapshot?.status?.merchants;
+        if (merchants?.available != null && merchants?.total != null) {
+            addToVisualLabelExtra('market', `${merchants.available}/${merchants.total}`);
+        }
     }
     return t('overview.stubLastBuild');
 }
@@ -277,10 +273,7 @@ function getMarketInfo() {
  * @returns {string}
  */
 function getPlaceInfo() {
-    const villageId = String(game_data?.village?.id || '');
-    const endTime_scavenging = villageId
-        ? localStorage.getItem('endTime_scavenging-auto:' + villageId)
-        : null;
+    const endTime_scavenging = localStorage.getItem('endTime_scavenging-auto');
     if (endTime_scavenging) {
         // Compute remaining time until the scavenging mission returns
         var endTime = Math.floor(endTime_scavenging / 1000);
@@ -410,8 +403,7 @@ function getFarmInfo() {
 function setOngoingBuildingLevels() {
     var buildingQueueActive = bqGet('building_queue_active');
     var buildIds = buildingQueueActive ? buildingQueueActive.map(item => item.replace(/[0-9]/g, '')) : [];
-    var fakeBuildingQueue = bqGet('building_queue');
-    var fakeBuildIds = fakeBuildingQueue ? fakeBuildingQueue.map(item => item?.replace(/[0-9]/g, '')) : [];
+    var fakeBuildIds = getBuildQueueItems().map(item => item.buildId);
 
     document.querySelectorAll('.order-level, [id^="order_level_"]').forEach(el => {
         el.textContent = '';
@@ -515,6 +507,8 @@ function storeAvailableUnitsCosts(data, villageId = game_data.village?.id || 'un
  * @param {string} data - Raw HTML of the training screen.
  * @param {string} [villageId] - Defaults to the currently loaded village.
  */
+const TRAIN_TROOP_COUNTS_KEY = 'train_troop_counts_v1';
+
 function storeVillageUnitCounts(data, villageId = game_data.village?.id || 'unknown') {
     const unitCounts = {};
     
@@ -539,6 +533,7 @@ function storeVillageUnitCounts(data, villageId = game_data.village?.id || 'unkn
     // would wipe those 3 back to absent/0 every time this village's recruit widget refreshes.
     const existingCounts = bqGet('village_unit_counts', villageId) || {};
     bqSet('village_unit_counts', villageId, Object.assign({}, existingCounts, unitCounts));
+    bqSet(TRAIN_TROOP_COUNTS_KEY, villageId, { counts: unitCounts, fetchedAt: Date.now() });
 }
 
 /**
@@ -629,17 +624,18 @@ function storeVillageResourceSnapshot(data, villageId) {
     setVillageResources(villageId, snapshot);
 }
 
-// In-flight requests keyed by villageId so concurrent callers (overview info panel + Recruit
-// Troops widget) requesting the same village share one request instead of firing duplicates
-// (mirrors storageOverviewFetchPromises in overviewVillages.js).
-var trainInfoFetchPromises = {};
-
 /**
  * Fetches the training screen and extracts queue finish times for all training buildings,
- * updates building tile labels, and caches unit costs, queue data, and a resource snapshot.
+ * updates building tile labels, and caches unit costs, queue data, resource snapshots and
+ * training finish times.
+ * Delegates the actual fetch + cache population to pageFetchManager.js's fetchTrainPage, which
+ * dedupes concurrent requests for the same village (shared with
+ * features/overviewVillages/troopsTable.js:fetchAndStoreVillageTroopCounts); only the
+ * page-specific building-tile countdown labels are handled here.
  * @param {Function} [callback] - Called with the raw response HTML after processing completes.
  * @param {string} [villageId] - Defaults to the currently loaded village.
- * @param {string} [linkBase] - Defaults to the currently loaded village's link base.
+ * @param {string} [linkBase] - Unused (kept for call-site compatibility); linkBase is derived
+ * from villageId by pageFetchManager.js.
  * @param {boolean} [updateTiles=true] - Whether to update the overview page's own building tile
  * countdowns — only meaningful when villageId is the page actually loaded; set to false when
  * fetching a DIFFERENT village's data (e.g. from another village's recruit overlay).
@@ -647,79 +643,18 @@ var trainInfoFetchPromises = {};
 function fetchTrainInfo(callback, villageId = game_data?.village?.id || 'unknown', linkBase = game_data?.link_base_pure, updateTiles = true) {
     if (!game_data) return;
 
-    if (trainInfoFetchPromises[villageId]) {
-        trainInfoFetchPromises[villageId].then(function (data) {
-            if (typeof callback === 'function') callback(data);
-        });
-        return trainInfoFetchPromises[villageId];
-    }
+    fetchTrainPage(villageId, { updateTiles }).then(function () {
+        if (updateTiles) {
+            const finishTimes = getTrainFinishTimes(villageId) || {};
+            getBarracksTime(finishTimes.barracks || []);
+            getStableTime(finishTimes.stable || []);
+            getGarageTime(finishTimes.garage || []);
+        }
 
-    const promise = new Promise(function (resolve) {
-        $.ajax({
-            url: linkBase + 'train',
-            method: "GET",
-            timeout: 15000,
-            success: function (data) {
-                try {
-                if (updateTiles) {
-                    let barrracksTimes = [],
-                        stableTimes = [],
-                        garageTimes = [];
-                    // Collect barracks training finish times. extractBuildTimestampFromHTML handles
-                    // "today"/"tomorrow" phrasing as well as the explicit date TW shows for entries
-                    // finishing more than a day out (long queues), returning null for unrelated cells.
-                    $(data).find("#trainqueue_wrap_barracks td").each(function () {
-                        const text = $(this).text().trim();
-                        const timestamp = extractBuildTimestampFromHTML(text);
-                        if (timestamp) {
-                            barrracksTimes.push(timestamp)
-                        }
-                    });
-                    getBarracksTime(barrracksTimes);
-
-                    // Collect stable training finish times
-                    $(data).find("#trainqueue_wrap_stable td").each(function () {
-                        const text = $(this).text().trim();
-                        const timestamp = extractBuildTimestampFromHTML(text);
-                        if (timestamp) {
-                            stableTimes.push(timestamp)
-                        }
-                    });
-                    getStableTime(stableTimes)
-
-                    // Collect garage training finish times
-                    $(data).find("#trainqueue_wrap_garage td").each(function () {
-                        const text = $(this).text().trim();
-                        const timestamp = extractBuildTimestampFromHTML(text);
-                        if (timestamp) {
-                            garageTimes.push(timestamp)
-                        }
-                    });
-                    getGarageTime(garageTimes);
-                }
-
-                // Extract and store unit recruitment costs, queue data, and resource snapshot
-                storeAvailableUnitsCosts(data, villageId);
-                storeTrainQueueData(data, villageId, updateTiles);
-                storeVillageResourceSnapshot(data, villageId);
-                resolve(data);
-                } catch (error) {
-                    console.error('[TW] Could not parse train state', error);
-                    resolve(null);
-                }
-            },
-            error: function () {
-                // Resolve (not reject) so the in-flight entry clears and future fetches aren't blocked
-                resolve(null);
-            }
-        });
-    }).finally(function () { delete trainInfoFetchPromises[villageId]; });
-
-    trainInfoFetchPromises[villageId] = promise;
-    promise.then(function (data) {
-        if (typeof callback === 'function') callback(data);
+        if (typeof callback === 'function') callback();
+    }, function () {
+        if (typeof callback === 'function') callback(null);
     });
-    return promise;
 }
 
 /**
@@ -845,6 +780,47 @@ function updateNonVisualBuildIcons() {
 }
 
 /**
+ * Removes the extra timer labels for a building from both overview summaries.
+ * @param {string} buildingName - ID/class suffix of the target building.
+ */
+function clearExtraLabels(buildingName) {
+    const labelStorage = document.getElementsByClassName(`visual-label-${buildingName}`)[0];
+    const labelContent = labelStorage?.querySelector('a');
+    const visualExtra = labelContent?.querySelector('.visual-label-extra');
+    if (visualExtra) {
+        if (labelContent.dataset.interval) {
+            clearInterval(parseInt(labelContent.dataset.interval, 10));
+            delete labelContent.dataset.interval;
+        }
+        visualExtra.remove();
+    }
+
+    const nonVisualExtra = document.querySelector(`#l_${buildingName} .non-visual-label-extra`);
+    if (nonVisualExtra) {
+        if (nonVisualExtra.dataset.interval) {
+            clearInterval(parseInt(nonVisualExtra.dataset.interval, 10));
+            delete nonVisualExtra.dataset.interval;
+        }
+        nonVisualExtra.remove();
+    }
+}
+
+/**
+ * Renders a resource hover countdown or the full-storage state.
+ * @param {number|string} endtime - Unix timestamp in seconds, or 0 when full.
+ * @param {HTMLElement} element
+ */
+function updateResourceHoverTimer(endtime, element) {
+    const parsedEndTime = Number(endtime);
+    if (parsedEndTime > 0) {
+        startResourceTimerFull(parsedEndTime, element);
+    } else {
+        element.textContent = t('common.full');
+        element.style.display = 'block';
+    }
+}
+
+/**
  * Injects (or replaces) a countdown or text sub-label inside the named building's visual tile.
  * Clears any existing interval before starting a new one to prevent timer leaks.
  * @param {string} buildingName - CSS class suffix of the target tile (e.g. 'main', 'barracks').
@@ -958,3 +934,4 @@ function addToVisualLevelLabel(buildingName, level, fakeQueue) {
         }
     }
 }
+

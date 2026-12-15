@@ -96,7 +96,9 @@ function getOverviewQuickLinkImageUrl(image) {
 function appendQuickLinkIcon(container, item) {
     const link = document.createElement('a');
     link.href = item.href;
-    link.title = item.label || '';
+    link.setAttribute('data-title', item.label || '');
+    link.addEventListener('mouseenter', function () { toggleTooltip(link, true); });
+    link.addEventListener('mouseleave', function () { toggleTooltip(link, false); });
 
     const img = document.createElement('img');
     img.src = getOverviewQuickLinkImageUrl(item.img);
@@ -120,7 +122,8 @@ function openVillageQuickLinksPopup(villageId, anchorEl) {
     const existing = document.querySelector('.village-quicklinks-popup');
     if (existing) {
         const wasForThisAnchor = existing.__quickLinksAnchor === anchorEl;
-        existing.remove();
+        if (existing.__closePopup) existing.__closePopup();
+        else existing.remove();
         if (wasForThisAnchor) return;
     }
 
@@ -128,6 +131,20 @@ function openVillageQuickLinksPopup(villageId, anchorEl) {
     popup.className = 'village-quicklinks-popup popup_style';
     popup.style.cssText = 'position:fixed; z-index:20000; display:inline-flex; flex-direction:column; width:max-content; max-width:calc(100vw - 16px);';
     popup.__quickLinksAnchor = anchorEl;
+    let unregisterEscape = null;
+    let closeOnOutside = null;
+    const closePopup = () => {
+        if (unregisterEscape) {
+            unregisterEscape();
+            unregisterEscape = null;
+        }
+        if (closeOnOutside) {
+            document.removeEventListener('mousedown', closeOnOutside);
+            closeOnOutside = null;
+        }
+        popup.remove();
+    };
+    popup.__closePopup = closePopup;
 
     const content = document.createElement('div');
     content.className = 'popup_content village-quicklinks-content';
@@ -144,10 +161,13 @@ function openVillageQuickLinksPopup(villageId, anchorEl) {
     widgets.forEach(function (widget) {
         const link = document.createElement('a');
         link.href = '#';
-        link.title = widget.label;
+        link.setAttribute('data-title', widget.label);
+        link.addEventListener('mouseenter', function () { toggleTooltip(link, true); });
+        link.addEventListener('mouseleave', function () { toggleTooltip(link, false); });
         link.addEventListener('click', function (event) {
             event.preventDefault();
-            popup.remove();
+            toggleTooltip(link, false);
+            closePopup();
             widget.open(villageId);
         });
 
@@ -184,36 +204,36 @@ function openVillageQuickLinksPopup(villageId, anchorEl) {
     popup.style.left = `${left}px`;
     popup.style.top = `${top}px`;
 
-    const closeOnOutside = (event) => {
+    closeOnOutside = (event) => {
         if (!popup.contains(event.target) && event.target !== anchorEl) {
-            popup.remove();
-            document.removeEventListener('mousedown', closeOnOutside);
+            closePopup();
         }
     };
+    unregisterEscape = registerPopupEscapeHandler(closePopup);
     setTimeout(() => document.addEventListener('mousedown', closeOnOutside), 0);
 }
 
 /**
  * Builds a recruit context for a village that ISN'T necessarily the currently loaded page (see
  * createLiveRecruitContext in recruitTroops.js for the sidebar-widget counterpart):
- * resources come from the static villageResourceSnapshots cache (populated by fetchTrainInfo())
+ * resources come from the static resourcesManager cache (populated by fetchTrainInfo())
  * instead of live DOM, and there's no MutationObserver/village-poll since nothing here ticks.
  * @param {string|number} villageId
  * @param {HTMLElement} containerEl
+ * @param {Function} [isRenderCurrent] - Whether this context still owns the popup.
  * @returns {Object} ctx
  */
-function createOverlayRecruitContext(villageId, containerEl) {
+function createOverlayRecruitContext(villageId, containerEl, isRenderCurrent) {
     const ctx = {
         villageId,
         linkBase: getVillageLinkBase(villageId),
         containerEl,
+        isRenderCurrent,
         isLive: false,
         pendingDeduction: { wood: 0, stone: 0, iron: 0 },
         calcDebounceTimer: null,
-        recruitUncertain: loadRecruitUncertain(villageId),
-        recruitMutationState: loadRecruitUncertain(villageId) ? 'UNCERTAIN' : null,
         getResources: () => {
-            const snap = villageResourceSnapshots[villageId];
+            const snap = getVillageResources(villageId);
             if (!snap) return null;
             return {
                 wood: Math.max(0, snap.wood - ctx.pendingDeduction.wood),
@@ -223,11 +243,14 @@ function createOverlayRecruitContext(villageId, containerEl) {
             };
         },
         deductResources: (cost) => {
-            const snap = villageResourceSnapshots[villageId];
+            const snap = getVillageResources(villageId);
             if (!snap) return;
-            snap.wood = Math.max(0, snap.wood - cost.wood);
-            snap.stone = Math.max(0, snap.stone - cost.stone);
-            snap.iron = Math.max(0, snap.iron - cost.iron);
+            setVillageResources(villageId, {
+                ...snap,
+                wood: Math.max(0, snap.wood - cost.wood),
+                stone: Math.max(0, snap.stone - cost.stone),
+                iron: Math.max(0, snap.iron - cost.iron)
+            });
         },
         refreshData: (callback) => fetchTrainInfo(callback, villageId, getVillageLinkBase(villageId), false)
     };
@@ -318,8 +341,9 @@ function createVillagePopupController({ backdrop, header, title, villageId, rend
     const previousButton = document.createElement('a');
     previousButton.href = '#';
     previousButton.className = 'village_switch_link';
-    previousButton.title = t('villageArrows.previous');
-    previousButton.dataset.title = t('villageArrows.previous');
+    previousButton.setAttribute('data-title', t('villageArrows.previous'));
+    previousButton.addEventListener('mouseenter', function () { toggleTooltip(previousButton, true); });
+    previousButton.addEventListener('mouseleave', function () { toggleTooltip(previousButton, false); });
     previousButton.setAttribute('aria-label', t('villageArrows.previous'));
     const previousIcon = document.createElement('span');
     previousIcon.className = 'arrowLeft';
@@ -328,8 +352,9 @@ function createVillagePopupController({ backdrop, header, title, villageId, rend
     const nextButton = document.createElement('a');
     nextButton.href = '#';
     nextButton.className = 'village_switch_link';
-    nextButton.title = t('villageArrows.next');
-    nextButton.dataset.title = t('villageArrows.next');
+    nextButton.setAttribute('data-title', t('villageArrows.next'));
+    nextButton.addEventListener('mouseenter', function () { toggleTooltip(nextButton, true); });
+    nextButton.addEventListener('mouseleave', function () { toggleTooltip(nextButton, false); });
     nextButton.setAttribute('aria-label', t('villageArrows.next'));
     const nextIcon = document.createElement('span');
     nextIcon.className = 'arrowRight';
@@ -430,14 +455,22 @@ function registerWidgetPopupSidebarShortcuts() {
         }
     };
 
-    const shortcutsEnabled = setting.enabled !== false;
-    registerShortcut('widget-recruit-popup', shortcutsEnabled && setting.training !== false, t('button.recruit'), 'quest sidebar-recruit-icon sidebar-icon-offset', openVillageRecruitOverlay);
-    registerShortcut('widget-build-queue-popup', shortcutsEnabled && setting.queue !== false, t('buildQueue.title'), 'quest hammer-icon sidebar-icon-offset', openVillageBuildQueueOverlay);
+    registerShortcut('widget-recruit-popup', setting.training !== false, t('button.recruit'), 'quest sidebar-recruit-icon sidebar-icon-offset', openVillageRecruitOverlay);
+    registerShortcut('widget-build-queue-popup', setting.queue !== false, t('buildQueue.title'), 'quest hammer-icon sidebar-icon-offset', openVillageBuildQueueOverlay);
     let worldSettings = null;
     try {
         worldSettings = JSON.parse(localStorage.getItem('world_settings_' + (game_data?.world || window.location.hostname)) || 'null');
     } catch { }
     registerShortcut('widget-coin-minting-popup', setting.coinMinting !== false && coinMintingCanUse(worldSettings), t('coinMinting.title'), 'quest sidebar-coin-minting-icon sidebar-icon-offset', openCoinMintingPopup);
+    registerShortcut('widget-resource-redistribution-popup', setting.resourceRedistribution !== false, t('resourceRedistribution.title'), 'quest sidebar-resource-redistribution-icon sidebar-icon-offset', openResourceRedistributionPopup);
+    registerShortcut('widget-mass-attack-planner-popup', setting.massAttackPlanner !== false, t('massAttackPlanner.title'), 'quest sidebar-mass-attack-planner-icon sidebar-icon-offset', openMassAttackPlannerPopup);
+    registerShortcut('widget-support-planner-popup', setting.supportPlanner !== false, t('supportPlanner.title'), 'quest sidebar-support-planner-icon sidebar-icon-offset', openSupportPlannerPopup);
+    if (typeof openFlagManagerPopup === 'function') {
+        registerShortcut('widget-flag-manager-popup', setting.flagManager !== false, t('flagManager.title'), 'quest sidebar-flag-manager-icon sidebar-icon-offset', openFlagManagerPopup);
+    }
+    if (typeof openPaladinManagerPopup === 'function') {
+        registerShortcut('widget-paladin-manager-popup', setting.paladinManager !== false, t('paladinManager.title'), 'quest sidebar-paladin-manager-icon sidebar-icon-offset', openPaladinManagerPopup);
+    }
 }
 
 /**
@@ -449,8 +482,11 @@ function registerWidgetPopupSidebarShortcuts() {
  */
 function openVillageRecruitOverlay(villageId) {
     const existingBackdrop = document.querySelector('.village-recruit-overlay-backdrop');
-    existingBackdrop?.__villagePopupController?.destroy();
-    existingBackdrop?.remove();
+    if (existingBackdrop?.__closePopup) existingBackdrop.__closePopup();
+    else {
+        existingBackdrop?.__villagePopupController?.destroy();
+        existingBackdrop?.remove();
+    }
 
     const backdrop = document.createElement('div');
     backdrop.className = 'village-recruit-overlay-backdrop';
@@ -468,7 +504,18 @@ function openVillageRecruitOverlay(villageId) {
     closeX.textContent = t('button.close');
     closeX.style.cssText = 'float:right; cursor:pointer; font-weight:bold; text-decoration:none; margin-left:15px;';
     let controller;
-    closeX.addEventListener('click', function (event) { event.preventDefault(); controller.destroy(); backdrop.remove(); });
+    let unregisterEscape = null;
+    const closeOverlay = function (event) {
+        if (event) event.preventDefault();
+        if (unregisterEscape) {
+            unregisterEscape();
+            unregisterEscape = null;
+        }
+        controller.destroy();
+        backdrop.remove();
+    };
+    closeX.addEventListener('click', closeOverlay);
+    backdrop.__closePopup = closeOverlay;
     controller = createVillagePopupController({
         backdrop,
         header,
@@ -476,7 +523,7 @@ function openVillageRecruitOverlay(villageId) {
         villageId,
         render: (nextVillageId, token) => {
             content.replaceChildren(createWidgetLoadingElement('80px'));
-            const nextContext = createOverlayRecruitContext(nextVillageId, content);
+            const nextContext = createOverlayRecruitContext(nextVillageId, content, () => controller.isCurrent(nextVillageId, token));
             nextContext.refreshData(function () {
                 if (!controller.isCurrent(nextVillageId, token)) return;
                 renderRecruitForm(nextContext);
@@ -484,6 +531,7 @@ function openVillageRecruitOverlay(villageId) {
         }
     });
     backdrop.__villagePopupController = controller;
+    unregisterEscape = registerPopupEscapeHandler(closeOverlay);
     header.appendChild(closeX);
 
     const content = document.createElement('div');
@@ -498,12 +546,14 @@ function openVillageRecruitOverlay(villageId) {
     makeOverlayDraggable(box, header);
 
     backdrop.addEventListener('mousedown', function (event) {
-        if (event.target === backdrop) { controller.destroy(); backdrop.remove(); }
+        if (event.target === backdrop) closeOverlay();
     });
 
     controller.renderToken();
     content.replaceChildren(createWidgetLoadingElement('80px'));
-    const ctx = createOverlayRecruitContext(controller.villageId, content);
+    const initialVillageId = controller.villageId;
+    const initialToken = controller.renderToken();
+    const ctx = createOverlayRecruitContext(initialVillageId, content, () => controller.isCurrent(initialVillageId, initialToken));
     ctx.refreshData(function () {
         if (!controller.isCurrent(controller.villageId, 0)) return;
         renderRecruitForm(ctx);
@@ -520,45 +570,52 @@ function openVillageRecruitOverlay(villageId) {
  * @param {HTMLElement} content
  * @param {Function} [isRenderCurrent] - Returns whether the response may update the overlay.
  */
-function renderVillageBuildQueueOverlayFromState(villageId, content, isRenderCurrent, doc) {
-    if (typeof isRenderCurrent === 'function' && !isRenderCurrent(villageId)) return;
-    const catalog = window.PremiumFeaturesBuildState?.get?.(villageId)?.official?.catalog ||
-        (typeof createBuildQueueCatalog === 'function' ? createBuildQueueCatalog(doc) : getAllBuildingsImages(doc));
-    const availableBuildingsImgs = catalog.availableBuildingsImgs || [];
-    const availableBuildingLevels = catalog.availableBuildingLevels || [];
-    const allBuildingsImgs = catalog.allBuildingsImgs || [];
-    const allAvailableBuildingLevels = catalog.allAvailableBuildingLevels || [];
-    const queueBuildIdsActive = bqGet('building_queue_active', villageId) || [];
-    const resources = window.PremiumFeaturesBuildState?.get?.(villageId)?.resources || readResourcesFromDoc(doc);
-
-    refreshOverviewVillagesBuildQueueRow(villageId, doc, allBuildingsImgs);
-    const onAction = function () {
-        renderVillageBuildQueueOverlayFromState(villageId, content, isRenderCurrent, doc);
-    };
-    const buildQueueElment = document.createElement('td');
-    injectAtiveQueueList(queueBuildIdsActive, buildQueueElment, villageId, doc, onAction);
-    injectFakeQueueList(queueBuildIdsActive, buildQueueElment, allBuildingsImgs, villageId, doc, resources, onAction);
-    const buildDiv = settings_cookies.general['show__building_queue_all']
-        ? buildBuildQueueContent(allBuildingsImgs, availableBuildingsImgs, allAvailableBuildingLevels, buildQueueElment, villageId, doc, resources, onAction)
-        : buildBuildQueueContent(availableBuildingsImgs, availableBuildingsImgs, availableBuildingLevels, buildQueueElment, villageId, doc, resources, onAction);
-    buildDiv.dataset.twpfFreshness = Date.now() - Number(window.PremiumFeaturesBuildState?.get?.(villageId)?.official?.fetchedAt || 0) <= 15000
-        ? 'fresh'
-        : 'stale';
-    content.replaceChildren(buildDiv);
-}
-
 function renderVillageBuildQueueOverlay(villageId, content, isRenderCurrent) {
     fetchVillageMainPage(villageId)
         .then(({ doc }) => {
             if (typeof isRenderCurrent === 'function' && !isRenderCurrent(villageId)) return;
-            if (typeof observeBuildQueueDocument === 'function') observeBuildQueueDocument(doc, villageId, 'manual-overlay');
-            else parseAndStoreQueueState(doc, villageId);
-            renderVillageBuildQueueOverlayFromState(villageId, content, isRenderCurrent, doc);
+            parseAndStoreQueueState(doc, villageId);
+            renderVillageBuildQueueOverlayFromDoc(villageId, content, doc, isRenderCurrent);
         })
         .catch(() => {
             if (typeof isRenderCurrent === 'function' && !isRenderCurrent(villageId)) return;
             content.textContent = t('overviewVillages.buildQueueLoadError');
         });
+}
+
+/**
+ * Renders the overlay from an already-parsed /main page whose queue state is already persisted
+ * (by parseAndStoreQueueState or by the upgrade response handler), so no request is needed.
+ * @param {string|number} villageId
+ * @param {HTMLElement} content
+ * @param {Document} doc
+ * @param {Function} [isRenderCurrent] - Returns whether the overlay may still be updated.
+ */
+function renderVillageBuildQueueOverlayFromDoc(villageId, content, doc, isRenderCurrent) {
+    if (typeof isRenderCurrent === 'function' && !isRenderCurrent(villageId)) return;
+    const { availableBuildingsImgs, availableBuildingLevels, allBuildingsImgs, allAvailableBuildingLevels } = getAllBuildingsImages(doc);
+    const queueBuildIdsActive = bqGet('building_queue_active', villageId) || [];
+    const resources = readResourcesFromDoc(doc);
+
+    refreshOverviewVillagesBuildQueueRow(villageId, doc, allBuildingsImgs);
+
+    // An upgrade hands over the post-upgrade page it already received; other actions (local
+    // queue edits, cancel) have none, so they re-fetch once.
+    const onAction = (settledDoc) => {
+        if (settledDoc) renderVillageBuildQueueOverlayFromDoc(villageId, content, settledDoc, isRenderCurrent);
+        else renderVillageBuildQueueOverlay(villageId, content, isRenderCurrent);
+    };
+
+    const buildQueueElment = document.createElement('td');
+    injectAtiveQueueList(queueBuildIdsActive, buildQueueElment, villageId, doc, onAction);
+    injectFakeQueueList(queueBuildIdsActive, buildQueueElment, allBuildingsImgs, villageId, doc, resources, onAction);
+
+    const buildDiv = settings_cookies.general['show__building_queue_all']
+        ? buildBuildQueueContent(allBuildingsImgs, availableBuildingsImgs, allAvailableBuildingLevels, buildQueueElment, villageId, doc, resources, onAction)
+        : buildBuildQueueContent(availableBuildingsImgs, availableBuildingsImgs, availableBuildingLevels, buildQueueElment, villageId, doc, resources, onAction);
+
+    content.innerHTML = '';
+    content.appendChild(buildDiv);
 }
 
 /**
@@ -572,8 +629,11 @@ function renderVillageBuildQueueOverlay(villageId, content, isRenderCurrent) {
  */
 function openVillageBuildQueueOverlay(villageId) {
     const existingBackdrop = document.querySelector('.village-buildqueue-overlay-backdrop');
-    existingBackdrop?.__villagePopupController?.destroy();
-    existingBackdrop?.remove();
+    if (existingBackdrop?.__closePopup) existingBackdrop.__closePopup();
+    else {
+        existingBackdrop?.__villagePopupController?.destroy();
+        existingBackdrop?.remove();
+    }
 
     const backdrop = document.createElement('div');
     backdrop.className = 'village-buildqueue-overlay-backdrop';
@@ -590,8 +650,19 @@ function openVillageBuildQueueOverlay(villageId) {
     closeX.href = '#';
     closeX.textContent = t('button.close');
     closeX.style.cssText = 'float:right; cursor:pointer; font-weight:bold; text-decoration:none; margin-left:15px;';
-    closeX.addEventListener('click', function (event) { event.preventDefault(); controller.destroy(); backdrop.remove(); });
     let controller;
+    let unregisterEscape = null;
+    const closeOverlay = function (event) {
+        if (event) event.preventDefault();
+        if (unregisterEscape) {
+            unregisterEscape();
+            unregisterEscape = null;
+        }
+        controller.destroy();
+        backdrop.remove();
+    };
+    closeX.addEventListener('click', closeOverlay);
+    backdrop.__closePopup = closeOverlay;
     controller = createVillagePopupController({
         backdrop,
         header,
@@ -606,6 +677,7 @@ function openVillageBuildQueueOverlay(villageId) {
         }
     });
     backdrop.__villagePopupController = controller;
+    unregisterEscape = registerPopupEscapeHandler(closeOverlay);
     header.appendChild(closeX);
 
     const content = document.createElement('div');
@@ -620,7 +692,7 @@ function openVillageBuildQueueOverlay(villageId) {
     makeOverlayDraggable(box, header);
 
     backdrop.addEventListener('mousedown', function (event) {
-        if (event.target === backdrop) { controller.destroy(); backdrop.remove(); }
+        if (event.target === backdrop) closeOverlay();
     });
 
     renderVillageBuildQueueOverlay(controller.villageId, content, (renderedVillageId) => controller.isCurrent(renderedVillageId, 0));
@@ -674,33 +746,31 @@ function appendOverviewVillageQuickLinksIcons(cell, villageId) {
         cell.appendChild(noteIcon);
     }
     noteIcon.setAttribute('data-tooltip-tpl', getOverviewVillagesNotepadTooltipHtml(villageId));
-    if (noteIcon.dataset.quickLinksBound !== 'true') {
-        noteIcon.addEventListener('mouseenter', function (event) {
-            noteIcon.setAttribute('data-tooltip-tpl', getOverviewVillagesNotepadTooltipHtml(villageId));
-            toggleTooltip(event.target, true);
-        });
-        noteIcon.addEventListener('mouseleave', function (event) {
-            toggleTooltip(event.target, false);
-        });
-        noteIcon.dataset.quickLinksBound = 'true';
-    }
+    noteIcon.onmouseenter = function (event) {
+        noteIcon.setAttribute('data-tooltip-tpl', getOverviewVillagesNotepadTooltipHtml(villageId));
+        toggleTooltip(event.target, true);
+    };
+    noteIcon.onmouseleave = function (event) {
+        toggleTooltip(event.target, false);
+    };
+    noteIcon.dataset.quickLinksBound = 'true';
 
     let icon = cell.querySelector('.overview-quicklinks-icon');
     if (!icon) {
         icon = document.createElement('img');
         icon.className = 'overview-quicklinks-icon';
         icon.src = 'graphic/ally_forum.png';
-        icon.title = t('overviewVillages.quickAccessBuildings');
+        icon.setAttribute('data-title', t('overviewVillages.quickAccessBuildings'));
+        icon.addEventListener('mouseenter', function () { toggleTooltip(icon, true); });
+        icon.addEventListener('mouseleave', function () { toggleTooltip(icon, false); });
         icon.style.cssText = 'position:absolute; right:2px; top:50%; transform:translateY(-50%); width:12px; height:12px; cursor:pointer;';
         cell.appendChild(icon);
     }
-    if (icon.dataset.quickLinksBound !== 'true') {
-        icon.addEventListener('click', function (event) {
-            event.preventDefault();
-            openVillageQuickLinksPopup(villageId, icon);
-        });
-        icon.dataset.quickLinksBound = 'true';
-    }
+    icon.onclick = function (event) {
+        event.preventDefault();
+        openVillageQuickLinksPopup(villageId, icon);
+    };
+    icon.dataset.quickLinksBound = 'true';
 }
 
 function injectOverviewVillagesQuickLinksIcon() {

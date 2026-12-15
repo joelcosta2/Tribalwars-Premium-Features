@@ -31,6 +31,9 @@ function getVillageLinkCurrentScreen(goToUrl) {
             // Update the 'village' parameter in the current URL
             currentUrl.searchParams.set('village', newVillageId);
             currentUrl.searchParams.delete('group');
+            if (currentUrl.searchParams.get('action') === 'search') {
+                currentUrl.searchParams.delete('action');
+            }
 
             return currentUrl.toString();
         }
@@ -281,8 +284,12 @@ function openVillageListPopup(cursorPosition) {
     // 1. Toggle: If it exists, remove it and stop
     const existing = document.getElementById("group_popup");
     if (existing) {
-        localStorage.removeItem(VILLAGE_LIST_POPUP_OPEN_KEY);
-        existing.closest('.popup_helper_village_list')?.remove();
+        const existingHelper = existing.closest('.popup_helper_village_list');
+        if (existingHelper?.__closePopup) existingHelper.__closePopup();
+        else {
+            localStorage.removeItem(VILLAGE_LIST_POPUP_OPEN_KEY);
+            existingHelper?.remove();
+        }
         return;
     }
 
@@ -310,17 +317,18 @@ function openVillageListPopup(cursorPosition) {
         innerText: t('button.close')
     });
 
+    let unregisterEscape = null;
     const closePopup = (e) => {
         if (e) e.preventDefault();
-        document.removeEventListener('keydown', escHandler);
+        if (unregisterEscape) {
+            unregisterEscape();
+            unregisterEscape = null;
+        }
         localStorage.removeItem(VILLAGE_LIST_POPUP_OPEN_KEY);
         popupHelper.remove();
     };
-
-    const escHandler = (e) => {
-        if (e.key === 'Escape') closePopup();
-    };
-    document.addEventListener('keydown', escHandler);
+    popupHelper.__closePopup = closePopup;
+    unregisterEscape = registerPopupEscapeHandler(closePopup);
 
     // Close on 'X' click
     closeBtn.onclick = closePopup;
@@ -349,15 +357,15 @@ function openVillageListPopup(cursorPosition) {
     const allGroupsOption = new Option(t('overviewVillages.manualGroupsAllVillages'), '0');
     groupSelect.appendChild(allGroupsOption);
 
-    const manualGroups = typeof loadOverviewManualGroups === 'function'
-        ? loadOverviewManualGroups()
-        : [];
-    manualGroups.forEach(group => groupSelect.appendChild(new Option(group.name, group.id)));
+    const groups = typeof getOverviewAllGroups === 'function' ? getOverviewAllGroups() : [];
+    groups.forEach(group => groupSelect.appendChild(new Option(group.name, group.id)));
     const navigation = typeof getOverviewManualGroupNavigation === 'function'
         ? getOverviewManualGroupNavigation()
         : null;
     const currentGroupId = navigation?.groupId;
-    if (currentGroupId && manualGroups.some(group => group.id === currentGroupId)) groupSelect.value = currentGroupId;
+    if (currentGroupId && groups.some(group => group.id === currentGroupId)) {
+        groupSelect.value = currentGroupId;
+    }
     groupLabel.appendChild(groupSelect);
     groupForm.appendChild(groupLabel);
     popupContent.appendChild(groupForm);
@@ -376,14 +384,17 @@ function openVillageListPopup(cursorPosition) {
 
     function renderVillageList(groupId) {
         listContent.replaceChildren();
-        const group = manualGroups.find(item => item.id === groupId);
-        const filteredVillages = group
-            ? villagesList.filter(village => {
-                if (!village) return false;
-                const villageUrl = new URL(village.url, window.location.origin);
-                const villageId = village.id || villageUrl.searchParams.get('village');
-                return group.villageIds.includes(String(villageId));
-            })
+        const isGroup = groups.some(item => item.id === groupId);
+        const currentNavigation = typeof getOverviewManualGroupNavigation === 'function'
+            ? getOverviewManualGroupNavigation()
+            : null;
+        const groupVillageIds = isGroup
+            ? new Set(currentNavigation?.groupId === groupId
+                ? currentNavigation.villageIds
+                : getOverviewGroupVillageIds(groupId, villagesList))
+            : null;
+        const filteredVillages = isGroup
+            ? villagesList.filter(village => village && groupVillageIds.has(getVillageNavigationId(village)))
             : villagesList;
 
         const table = Object.assign(document.createElement('table'), {
@@ -395,7 +406,7 @@ function openVillageListPopup(cursorPosition) {
         const headerTh = document.createElement('th');
         headerTh.colSpan = 2;
         headerTh.className = 'group_label';
-        headerTh.textContent = lang['abc63490c815af81276f930216c8d92b'] ?? t('common.village');
+        headerTh.textContent = `${lang['abc63490c815af81276f930216c8d92b'] ?? t('common.village')} (${filteredVillages.length})`;
         headerRow.appendChild(headerTh);
         listContent.appendChild(table);
 
@@ -437,9 +448,10 @@ function openVillageListPopup(cursorPosition) {
     }
 
     groupSelect.addEventListener('change', () => {
-        const group = manualGroups.find(item => item.id === groupSelect.value);
+        const group = groups.find(item => item.id === groupSelect.value);
+        const villageIds = group ? getOverviewGroupVillageIds(group.id, villagesList) : [];
         if (typeof setOverviewManualGroupNavigation === 'function') {
-            setOverviewManualGroupNavigation(group?.id || '', group?.villageIds || []);
+            setOverviewManualGroupNavigation(group?.id || '', villageIds);
         }
         renderVillageList(groupSelect.value);
     });
@@ -481,7 +493,7 @@ function openVillageListPopup(cursorPosition) {
 }
 
 // If the setting is enabled, inject a CSS rule that hides the in-game premium promotion banner.
-if (settings_cookies.general['remove__premium_promo']) {
+if (!isTWStatsPage() && settings_cookies.general['remove__premium_promo']) {
     const style = document.createElement("style");
     style.innerHTML = ".premium_account_hint { display: none !important; }";
     document.head.appendChild(style);

@@ -305,8 +305,12 @@ function selectExtraMemoType(type, button) {
     if (panel) panel.classList.add('active');
     const exportButton = document.getElementById('extra_memo_export');
     const importButton = document.getElementById('extra_memo_import');
-    if (exportButton) exportButton.title = t('memo.exportAllNotesTitle');
-    if (importButton) importButton.title = t('memo.importAllNotesTitle');
+    if (exportButton) {
+        exportButton.setAttribute('data-title', t('memo.exportAllNotesTitle'));
+    }
+    if (importButton) {
+        importButton.setAttribute('data-title', t('memo.importAllNotesTitle'));
+    }
     hideExtraMemoDisplay();
     setNativeMemoVisibility(type === 'own');
     renderExtraMemoVillageTabs();
@@ -466,7 +470,7 @@ function injectExtraMemoFeature() {
     const tabBar = document.getElementById('tab-bar');
     if (!titleHeading || !tabBar) return;
 
-    const isPremium = !!game_data?.features?.Premium?.active;
+    const isPremium = isPremiumRestrictionActive();
 
     const controls = document.createElement('div');
     controls.id = 'extra_memo_type_tabs';
@@ -486,7 +490,9 @@ function injectExtraMemoFeature() {
     exportBtn.type = 'button';
     exportBtn.className = 'btn';
     exportBtn.value = t('button.export');
-    exportBtn.title = t('memo.exportAllNotesTitle');
+    exportBtn.setAttribute('data-title', t('memo.exportAllNotesTitle'));
+    exportBtn.addEventListener('mouseenter', function () { toggleTooltip(exportBtn, true); });
+    exportBtn.addEventListener('mouseleave', function () { toggleTooltip(exportBtn, false); });
     exportBtn.disabled = isPremium;
     exportBtn.addEventListener('click', exportCurrentExtraMemoNotes);
 
@@ -495,7 +501,9 @@ function injectExtraMemoFeature() {
     importBtn.type = 'button';
     importBtn.className = 'btn';
     importBtn.value = t('button.import');
-    importBtn.title = t('memo.importAllNotesTitle');
+    importBtn.setAttribute('data-title', t('memo.importAllNotesTitle'));
+    importBtn.addEventListener('mouseenter', function () { toggleTooltip(importBtn, true); });
+    importBtn.addEventListener('mouseleave', function () { toggleTooltip(importBtn, false); });
     importBtn.disabled = isPremium;
 
     const importInput = document.createElement('input');

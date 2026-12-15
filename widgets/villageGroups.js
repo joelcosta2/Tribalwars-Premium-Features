@@ -14,6 +14,14 @@ function getVillageGroupsData(villageId) {
     });
 }
 
+function getVillageGroupsDynamicData(villageId) {
+    if (typeof getOverviewAllGroups !== 'function') return [];
+    return getOverviewAllGroups().filter(function (group) {
+        return group.type === 'dynamic'
+            && getOverviewGroupVillageIds(group.id, [{ id: String(villageId) }]).includes(String(villageId));
+    });
+}
+
 function getVillageGroupsDynamic(data) {
     return data && Array.isArray(data.dynamicGroups) ? data.dynamicGroups : [];
 }
@@ -151,13 +159,19 @@ function saveVillageGroups(form, container, villageId) {
         group.villageIds = villageIds;
     });
     saveOverviewManualGroups(groups);
-    renderVillageGroupsWidget(container, { result: getVillageGroupsData(villageId) }, villageId, false);
+    renderVillageGroupsWidget(container, {
+        result: getVillageGroupsData(villageId),
+        dynamicGroups: getVillageGroupsDynamicData(villageId)
+    }, villageId, false);
 }
 
 function loadVillageGroupsWidgetData(container, villageId) {
     villageGroupsWidgetState.villageId = String(villageId);
     villageGroupsWidgetState.groups = getVillageGroupsData(villageId);
-    renderVillageGroupsWidget(container, { result: villageGroupsWidgetState.groups }, villageId, false);
+    renderVillageGroupsWidget(container, {
+        result: villageGroupsWidgetState.groups,
+        dynamicGroups: getVillageGroupsDynamicData(villageId)
+    }, villageId, false);
 }
 
 function injectVillageGroupsWidget() {
